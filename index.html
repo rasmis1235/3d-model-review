@@ -51,7 +51,7 @@
         <div class="row four">
           <label>Material slots <input name="materials" type="number" min="1"></label>
           <label>Max texture (px) <input name="texMax" type="number" min="64" step="64"></label>
-          <label>Max bones <input name="bones" type="number" min="1"></label>
+          <label id="bonesWrap">Max bones <input name="bones" type="number" min="0"></label>
           <label>Max file size (MB) <input name="fileMB" type="number" min="1"></label>
         </div>
 
@@ -61,13 +61,15 @@
             <select name="lods"><option value="1">1 (no LODs)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
           </label>
           <label>Lighting
-            <select name="lighting"><option value="dynamic">Dynamic (no lightmap)</option><option value="baked">Baked lightmaps (needs UV1)</option></select>
+            <select name="lighting" id="lighting"></select>
           </label>
           <label>Pivot / origin
             <select name="pivot">
               <option value="bottomCentre">Bottom centre</option>
               <option value="corner">Bottom corner (modular grid)</option>
               <option value="inside">Inside the model (grip, hinge…)</option>
+              <option value="frontEdge">Front edge centre (bottom)</option>
+              <option value="empty">Custom: named empty / locator</option>
               <option value="none">Don't check</option>
             </select>
           </label>
@@ -83,11 +85,16 @@
             <select name="lightmapRes"><option>64</option><option>128</option><option selected>256</option><option>512</option><option>1024</option></select>
           </label>
         </div>
+        <div class="row" id="pivotEmptyWrap">
+          <label>Pivot empty / locator name <input name="pivotEmpty" placeholder="e.g. PIVOT_Front"></label>
+          <span class="hint" id="pivotHint"></span>
+        </div>
         <div class="checks">
           <label class="chk"><input type="checkbox" name="collision"> Collision meshes required</label>
           <label class="chk"><input type="checkbox" name="naming"> Check engine naming (SM_, M_, T_…)</label>
           <label class="chk"><input type="checkbox" name="screenshots"> Screenshots required</label>
           <label class="chk"><input type="checkbox" name="requireLicence"> Source / licence required</label>
+          <label class="chk" id="extWrap"><input type="checkbox" name="exteriorOnly"> Exterior only (no interior / floors / stairs)</label>
         </div>
         <details class="more">
           <summary>More options</summary>

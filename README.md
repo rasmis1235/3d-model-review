@@ -11,9 +11,11 @@ server and no cost.
 
 1. Pick **Engine** (Unreal, Unity, Web/glTF, other), **Platform** (mobile, PC/console,
    VR, web) and **Asset type** (building, prop, vehicle, weapon, character, tree…).
-   The budget fills in with suggested numbers — change them to match your brief.
-2. Set the **requirements**: LOD count, baked or dynamic lighting, pivot, texture set,
-   collision, naming, and under *More options*: reference size, max part length,
+   The budget fills in with suggested numbers — change them to match your brief. If the
+   measured size is far outside the chosen type, the report suggests a better type.
+2. Set the **requirements**: LOD count, lighting (dynamic, static/baked, stationary, Lumen +
+   Nanite), pivot (bottom centre, corner, front edge centre, named empty), texture set,
+   collision, naming, exterior only, and under *More options*: reference size, max part length,
    texel density, skeleton, sockets, licence.
 3. Drop the model, its texture files and (optional) screenshots, then **Review model**.
 4. Fix the red and orange items (each has a "How to fix" line and a "Show in 3D"
@@ -23,15 +25,15 @@ server and no cost.
 
 | Area | Checks |
 |---|---|
-| File | format for the engine, binary FBX, no embedded textures, units, clean file name, file size |
+| File | format for the engine, binary FBX, no embedded textures, units, clean file name (warning only when the mesh names are fine), file size |
 | Naming | no default names (Cube.001, pCube1, Material.001), _LOD# suffixes, optional engine prefixes (SM_, SK_, M_, T_, UCX_) |
-| Budget / LODs | triangles per LOD, LOD count, every part has every LOD, each LOD lighter, same silhouette |
-| Scale / pivot | real-world size for the type, reference size ±10 %, pivot (bottom centre / corner / inside), on the ground, transforms applied, max part length |
-| Geometry | non-manifold edges, zero-area and doubled faces, flipped winding, inside-out parts, loose bits, open edges |
-| UV | UV0 present, ≤ 2 channels, overlaps, texel density; lightmap UV1 inside 0–1, 0 % overlap, padding, usage (baked lighting) |
-| Materials | slots per mesh, draw calls, transparency only where needed on mobile/VR/web |
-| Textures | map type in the name, power of two, max size, PNG/TGA for data maps, unneeded alpha, flat maps, tangent-space normals + convention, complete texture sets |
-| Collision | present, convex, simple, inside the model, UCX_ names match (Unreal) |
+| Budget / LODs | triangles per LOD, LOD count, every part has every LOD, LOD1 ≈ 50 % and LOD2 ≈ 20 % of LOD0, same bounds and height within 2 % (relaxed for Nanite) |
+| Scale / pivot | real-world size for the type, reference size ±10 %, pivot (bottom centre / corner / inside / front edge centre / named empty), on the ground, transforms applied, max part length (30 m default for buildings) |
+| Geometry | non-manifold edges, zero-area and doubled faces, flipped winding, inside-out parts, loose bits, open edges, interior parts when exterior only |
+| UV | UV0 present, ≤ 2 channels, UV0 overlaps (info), texel density; lightmap UV1 on every mesh and LOD, inside 0–1, 0 % overlap, padding at the lightmap resolution, ≥ 60 % used (static / stationary lighting) |
+| Materials | material count for the whole asset, draw calls, transparency only where needed on mobile/VR/web |
+| Textures | map type in the name, power of two, max size, PNG/TGA for data maps, unneeded alpha, flat maps, white glass, tangent-space normals + convention, complete texture sets |
+| Collision | present, convex, simple, inside the model, no hull longer than the max part length, UCX_ names match (Unreal) |
 | Skeleton | bone count or UE5 Mannequin bones, influences per vertex, required sockets |
 
 Suggested budgets live in `js/presets.js`.

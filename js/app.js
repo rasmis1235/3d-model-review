@@ -1,4 +1,4 @@
-import { CATEGORIES, PLATFORMS, ENGINES, FIXED, buildBudget, defaultRequirements } from './presets.js';
+import { CATEGORIES, PLATFORMS, ENGINES, LIGHTING, FIXED, buildBudget, defaultRequirements, typesForSize } from './presets.js';
 import { loadModel } from './loader.js';
 import { collectFacts } from './analyze.js';
 import { analyzeTexture, classifyImages, isImage } from './textures.js';
@@ -15,6 +15,7 @@ let current = null;
 for (const [k, e] of Object.entries(ENGINES)) $('#engine').add(new Option(e.label, k));
 for (const [k, p] of Object.entries(PLATFORMS)) $('#platform').add(new Option(p.label, k));
 for (const [k, c] of Object.entries(CATEGORIES)) $('#category').add(new Option(c.label, k));
+for (const [k, l] of Object.entries(LIGHTING)) $('#lighting').add(new Option(l.label, k));
 const saved = JSON.parse(localStorage.getItem('mr.choice') || '{}');
 form.engine.value = saved.engine || 'unreal';
 form.platform.value = saved.platform || 'mobile';
@@ -31,13 +32,24 @@ function applyPresets() {
   form.texSet.value = r.texSet;
   form.collision.checked = r.collision;
   form.naming.checked = r.naming;
+  form.maxPartM.value = r.maxPartM;
+  form.exteriorOnly.checked = r.exteriorOnly;
   syncVisibility();
   renderRuleBook();
   localStorage.setItem('mr.choice', JSON.stringify({ engine: form.engine.value, platform: form.platform.value, category: form.category.value }));
 }
-function syncVisibility() { $('#lmWrap').style.visibility = form.lighting.value === 'baked' ? '' : 'hidden'; }
+function syncVisibility() {
+  const kind = CATEGORIES[form.category.value].kind;
+  $('#lmWrap').style.visibility = LIGHTING[form.lighting.value].uv1 ? '' : 'hidden';
+  // static meshes have no bones
+  $('#bonesWrap').style.display = kind === 'character' ? '' : 'none';
+  $('#extWrap').style.display = kind === 'building' ? '' : 'none';
+  const piv = form.pivot.value;
+  $('#pivotEmptyWrap').style.display = piv === 'empty' || piv === 'frontEdge' ? '' : 'none';
+  $('#pivotHint').textContent = piv === 'empty' ? 'Required: an empty with this name at the ground (Z = 0).' : 'Optional: an empty with this name marking the front edge centre also counts.';
+}
 ['engine', 'platform', 'category'].forEach((n) => form[n].addEventListener('change', applyPresets));
-form.lighting.addEventListener('change', () => { syncVisibility(); renderRuleBook(); });
+['lighting', 'pivot'].forEach((n) => form[n].addEventListener('change', () => { syncVisibility(); renderRuleBook(); }));
 form.artist.value = localStorage.getItem('mr.artist') || '';
 form.artist.addEventListener('change', () => localStorage.setItem('mr.artist', form.artist.value));
 
@@ -101,6 +113,7 @@ form.addEventListener('submit', async (e) => {
       normal: ENGINES[fd.engine].normal, collision: !!fd.collision, naming: !!fd.naming,
       screenshots: !!fd.screenshots, licence: !!fd.requireLicence,
       maxPartM: +fd.maxPartM || 0, texelDensity: +fd.texelDensity || 0, sockets: fd.sockets, skeleton: fd.skeleton,
+      exteriorOnly: !!fd.exteriorOnly && CATEGORIES[fd.category].kind === 'building', pivotEmpty: (fd.pivotEmpty || '').trim(),
     };
     const opts = {
       assetName: fd.assetName, platform: fd.platform, engine: fd.engine, normalConvention: fd.normalConvention, licence: fd.licence,
@@ -130,7 +143,7 @@ form.addEventListener('submit', async (e) => {
     viewer.show(loaded.scene, facts);
     setLodButtons(0);
     $('#wire').checked = false;
-    fillUVSelect(facts, req.lighting === 'baked');
+    fillUVSelect(facts, LIGHTING[req.lighting].uv1);
     renderReport();
     saveHistory();
     status(`Done in ${((Date.now() - started) / 1000).toFixed(1)} s.`);
@@ -187,7 +200,22 @@ function renderReport() {
   const texMB = tex.reduce((s, t) => s + (t.width || 0) * (t.height || 0) * 4 * 1.33, 0) / 1048576;
   const lodMetric = (i, cap) => metric(`LOD${i} tris${cap ? ' / ' + n(cap) : ''}`, L[i] ? n(L[i].tris) : '—', L[i] && cap && L[i].tris > cap);
 
-  let html = `
+  // asset type looks wrong for the measured size → offer to switch
+  let suggest = '';
+  if (size) {
+    const largest = Math.max(size.x, size.y, size.z);
+    const C = budget.cat;
+    if (C.kind !== 'character' && (largest > C.size[1] * 1.5 || largest < C.size[0] / 1.5)) {
+      const fits = typesForSize(largest);
+      if (fits.length) {
+        const k = fits[0];
+        suggest = `<div class="suggest">📐 This model is <b>${r1(largest)} m</b>, outside ${C.size[0]}–${C.size[1]} m for “${esc(C.label)}”. It looks like a <b>${esc(CATEGORIES[k].label)}</b>${fits.length > 1 ? ` (or ${fits.slice(1, 4).map((x) => esc(CATEGORIES[x].label)).join(', ')})` : ''}. Size and triangle results below use the wrong budget.
+          <button type="button" class="btn" id="switchType" data-k="${k}">Switch type and review again</button></div>`;
+      }
+    }
+  }
+
+  let html = suggest + `
     <div class="verdict ${v}"><div class="big">${head[0]}</div><div><h2>${head[1]}</h2><p>${head[2]}</p></div></div>
     <div class="metrics">
       ${lodMetric(0, budget.lod0)}${lodMetric(1, budget.lod1)}${lodMetric(2, budget.lod2)}${L[3] ? lodMetric(3, budget.lod3) : ''}
@@ -222,6 +250,11 @@ function renderReport() {
   }
   el.innerHTML = html + '</div>';
 
+  $('#switchType')?.addEventListener('click', (e) => {
+    form.category.value = e.target.dataset.k;
+    applyPresets();
+    form.requestSubmit();
+  });
   $('#onlyIssues').onclick = (e) => { $('#cats').classList.toggle('hide-ok'); e.target.classList.toggle('on'); };
   $('#copyMd').onclick = async (e) => { await navigator.clipboard.writeText(toMarkdown()); flash(e.target, 'Copied ✓'); };
   $('#dlMd').onclick = () => download(`${base(model.name)}_review.md`, toMarkdown(), 'text/markdown');
@@ -285,13 +318,13 @@ function renderRuleBook() {
   const rows = [
     ['File', `${E.format === 'glb' ? 'GLB / glTF' : 'Binary FBX'}, no embedded textures, ${E.units ? (E.units === 'cm' ? 'centimetres' : 'metres') : 'consistent units'}, clean file name.`],
     ['Naming', `No default names (Cube.001, pCube1, Material.001). LOD meshes end with _LOD0, _LOD1…${E.prefixes ? ' Optional engine prefixes: SM_ / SK_ / M_ / T_ / UCX_.' : ''}`],
-    ['Budget & LODs', 'Triangles per LOD within your budget, every part has every LOD, each LOD about half the previous, same silhouette.'],
-    ['Scale & pivot', 'Real-world size for the asset type, optional reference size (±10%), pivot where you chose, transforms applied, no negative scale.'],
+    ['Budget & LODs', 'Triangles per LOD within your budget, every part has every LOD, LOD1 ≈ 50% (45–55%) and LOD2 ≈ 20% (15–25%) of LOD0, same bounds and height within 2%.'],
+    ['Scale & pivot', 'Real-world size for the asset type (suggests another type when far off), optional reference size (±10%), max part length, pivot where you chose (bottom centre, corner, front edge centre, named empty), transforms applied, no negative scale.'],
     ['Geometry', 'No non-manifold edges, zero-area or doubled faces, flipped or inside-out normals, loose bits.'],
-    ['UV', `UV0 on every mesh, max 2 channels, no accidental overlaps.${form.lighting.value === 'baked' ? ' Lightmap UV1: inside 0–1, 0% overlap, 2 px padding, fills the square.' : ''}`],
-    ['Materials', 'Slot count per mesh, real names, transparency only where needed on mobile / VR / web.'],
+    ['UV', `UV0 on every mesh, max 2 channels, no accidental overlaps.${LIGHTING[form.lighting.value].uv1 ? ` Lightmap UV1 on every mesh and LOD: inside 0–1, 0% overlap, ≥ 2 px padding at the lightmap resolution, ≥ ${FIXED.lightmapCoverage * 100}% of the square used.` : ''}${LIGHTING[form.lighting.value].nanite ? ' Nanite: no lightmap UV, LODs optional.' : ''} UV0 overlaps are reported as info (fine for tiling / atlases).`],
+    ['Materials', 'Material count for the whole asset, real names, transparency only where needed on mobile / VR / web.'],
     ['Textures', 'Map type in the file name, power-of-two, max size, PNG/TGA for data maps, no unneeded alpha, no flat maps, tangent-space normals in the right convention, complete texture sets.'],
-    ['Collision', 'Present when required, convex, simple, inside the model.'],
+    ['Collision', 'Present when required, convex, simple, inside the model, no hull longer than the max part length.'],
     ['Skeleton', 'Bone count or UE5 Mannequin bone names, max influences per vertex, required sockets.'],
   ];
   $('#ruleBook').innerHTML = `<p style="color:var(--muted)">Budgets are suggestions for the chosen platform and asset type — edit them to match your brief.</p><table><tr><th>Area</th><th>Checks</th></tr>${rows.map(([a, r]) => `<tr><td>${a}</td><td>${esc(r)}</td></tr>`).join('')}</table>`;

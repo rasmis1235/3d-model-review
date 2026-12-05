@@ -106,9 +106,11 @@ footer { text-align: center; color: var(--muted); font-size: 12px; padding: 20px
 
 @media print {
   body { background: #fff; color: #000; }
-  .top, .layout, .rulebook, .history, footer, .report-actions, .rule .show { display: none !important; }
+  .top, .layout, .rulebook, .history, footer, .report-actions, .rule .show, .suggest { display: none !important; }
   .panel { border: 0; background: #fff; }
   .rule .d, .cat h3 .cnt { color: #333; }
   .rule .fix { background: #eef3ff; color: #000; }
   .hide-ok .rule.pass { display: grid; }
 }
+.suggest { margin: 16px 0 0; padding: 12px 14px; border-radius: var(--r); background: #1f2a44; border: 1px solid var(--accent); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.hint { color: var(--muted); font-size: 12px; align-self: end; padding-bottom: 8px; }

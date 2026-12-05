@@ -1,4 +1,4 @@
-import { FIXED, ENGINES, MANNEQUIN_CORE, MANNEQUIN_FAMILY } from './presets.js';
+import { FIXED, ENGINES, LIGHTING, MANNEQUIN_CORE, MANNEQUIN_FAMILY } from './presets.js';
 
 // status: fail (must fix) | warn (should fix) | pass | info (manual / FYI) | skip
 export const CATEGORY_LABELS = [
@@ -41,6 +41,13 @@ export function runRules(F, T, images, budget, req, form) {
   const skinned = F.render.filter((x) => x.skinned);
   const ue = form.engine === 'unreal';
   const meshPrefix = (skinned.length || isChar) ? E.skelPrefix : E.meshPrefix;
+  const LM = LIGHTING[req.lighting] || LIGHTING.dynamic;
+  const nanite = !!LM.nanite;
+  const renderNames = F.render.map((x) => x.name);
+  const defaults = renderNames.filter((n) => DEFAULT_OBJ.test(n) || /\.\d{3}/.test(n));
+  const meshRe = new RegExp(`^${meshPrefix || ''}[A-Za-z0-9]+(_[A-Za-z0-9]+)*$`);
+  const badMeshNames = req.naming ? renderNames.filter((n) => !meshRe.test(n)) : [];
+  const meshNamesOk = renderNames.length > 0 && !defaults.length && !badMeshNames.length;
 
   // ---------------- FILE ----------------
   if (F.format === 'fbx') {
@@ -58,9 +65,9 @@ export function runRules(F, T, images, budget, req, form) {
   if (/_\.|\.\.|\.\d{3}$|_$/.test(fileBase)) nameProblems.push('has "_." / ".001" / trailing "_"');
   if (/[^A-Za-z0-9_\-]/.test(fileBase)) nameProblems.push('has characters other than A–Z, 0–9, _ and -');
   if (req.naming && meshPrefix && !fileBase.startsWith(meshPrefix)) nameProblems.push(`does not start with ${meshPrefix}`);
-  add('file', 'F2', 'File name is clean', nameProblems.length ? 'fail' : 'pass',
+  add('file', 'F2', 'File name is clean', nameProblems.length ? (meshNamesOk ? 'warn' : 'fail') : 'pass',
     nameProblems.length ? `"${F.fileName}" ${nameProblems.join('; ')}.` : `"${F.fileName}"`,
-    `Rename like ${req.naming ? meshPrefix : ''}${asset || 'AssetName'}.${F.format === 'fbx' ? 'fbx' : 'glb'} — letters, digits and _ only.`);
+    `Rename like ${req.naming ? meshPrefix : ''}${asset || 'AssetName'}.${F.format === 'fbx' ? 'fbx' : 'glb'} — letters, digits and _ only.${meshNamesOk ? ' (Only a warning: the mesh names inside the file are fine.)' : ''}`);
 
   const mb = F.fileSize / 1048576;
   add('file', 'F3', `File size ≤ ${budget.fileMB} MB`, mb > budget.fileMB ? 'warn' : 'pass', `${mb.toFixed(1)} MB.`, 'Remove unused objects, hidden meshes, unused UV/colour layers and embedded media.');
@@ -82,16 +89,13 @@ export function runRules(F, T, images, budget, req, form) {
   if (lw.length) add('file', 'F8', 'Loader warnings', 'info', list(lw, 5));
 
   // ---------------- NAMING ----------------
-  const renderNames = F.render.map((x) => x.name);
-  const defaults = renderNames.filter((n) => DEFAULT_OBJ.test(n) || /\.\d{3}/.test(n));
   add('naming', 'N0', 'No default object names (Cube.001, pCube1…)', defaults.length ? 'fail' : 'pass', list(defaults), 'Give every object a meaningful name.', defaults);
   if (req.lods > 1) {
     const noLod = renderNames.filter((n) => !/_LOD\d+$/i.test(n));
-    add('naming', 'N5', 'LOD meshes end with _LOD0, _LOD1…', noLod.length ? 'fail' : 'pass', list(noLod), 'Name LOD meshes <Name>_LOD0, <Name>_LOD1… so the engine builds the LOD group on import.', noLod);
+    add('naming', 'N5', 'LOD meshes end with _LOD0, _LOD1…', noLod.length ? (nanite ? 'info' : 'fail') : 'pass', list(noLod), 'Name LOD meshes <Name>_LOD0, <Name>_LOD1… so the engine builds the LOD group on import.', noLod);
   }
   if (req.naming) {
-    const re = new RegExp(`^${meshPrefix || ''}[A-Za-z0-9]+(_[A-Za-z0-9]+)*$`);
-    const bad = renderNames.filter((n) => !re.test(n));
+    const bad = badMeshNames;
     add('naming', 'N1', `Mesh names${meshPrefix ? ` start with ${meshPrefix}` : ''} (letters, digits, _)`, bad.length ? 'fail' : 'pass', bad.length ? `${bad.length} wrong: ${list(bad)}` : `${renderNames.length} OK.`, `e.g. ${meshPrefix}${asset || 'Name'}_LOD0. No spaces or dots.`, bad);
     if (asset) {
       const off = renderNames.filter((n) => !n.toLowerCase().includes(asset.toLowerCase()));
@@ -108,17 +112,31 @@ export function runRules(F, T, images, budget, req, form) {
   // ---------------- BUDGET & LODS ----------------
   const need = [...Array(Math.max(1, req.lods)).keys()];
   const missingLevels = need.filter((i) => !lods[i]);
+  if (nanite) {
+    add('budget', 'B0', 'Nanite on this platform', MOBILE_LIKE(form.platform) ? 'warn' : 'info',
+      MOBILE_LIKE(form.platform) ? 'Lumen / Nanite was chosen, but mobile, VR and web do not support Nanite.' : 'Nanite builds its own LODs, so missing LODs are not errors. Keep LOD0 reasonable for the fallback mesh.',
+      'For mobile / VR / web pick Dynamic or Static lighting and deliver hand-made LODs.');
+  }
   if (req.lods > 1) {
-    add('budget', 'B1', `${req.lods} LOD levels (LOD0…LOD${req.lods - 1})`, missingLevels.length ? 'fail' : 'pass',
+    add('budget', 'B1', `${req.lods} LOD levels (LOD0…LOD${req.lods - 1})`, missingLevels.length ? (nanite ? 'info' : 'fail') : 'pass',
       missingLevels.length ? `Missing: ${missingLevels.map((i) => 'LOD' + i).join(', ')}. Found: ${lodKeys.map((i) => 'LOD' + i).join(', ') || 'none'}.` : `Levels: ${lodKeys.map((i) => 'LOD' + i).join(', ')}.`,
       'Make lower-detail copies (Decimate or manual) and name them _LOD1, _LOD2…');
     const groups = {};
     F.render.forEach((x) => { (groups[x.group] ??= {})[x.lod] = x; });
     const partsMissing = Object.entries(groups).filter(([, g]) => need.some((i) => !g[i])).map(([k, g]) => `${k} (has ${Object.keys(g).map((i) => 'LOD' + i).join('/')})`);
-    if (lodKeys.length > 1) add('budget', 'B2', 'Every part has every LOD', partsMissing.length ? 'fail' : 'pass', partsMissing.length ? list(partsMissing) : `${Object.keys(groups).length} part(s).`, 'Each mesh part needs its own LOD chain.');
+    if (lodKeys.length > 1) add('budget', 'B2', 'Every part has every LOD', partsMissing.length ? (nanite ? 'warn' : 'fail') : 'pass', partsMissing.length ? list(partsMissing) : `${Object.keys(groups).length} part(s).`, 'Each mesh part needs its own LOD chain.');
     if (L0) {
       const notDown = lodKeys.slice(1).filter((i) => lods[i - 1] && lods[i].tris > lods[i - 1].tris * 0.75).map((i) => `LOD${i} ${fmt(lods[i].tris)} vs LOD${i - 1} ${fmt(lods[i - 1].tris)}`);
-      if (lodKeys.length > 1) add('budget', 'B4', 'Each LOD clearly lighter than the one before (~50%)', notDown.length ? 'warn' : 'pass', notDown.join('; ') || lodKeys.map((i) => `LOD${i} ${fmt(lods[i].tris)}`).join(' · '), 'Aim for about half the triangles per step.');
+      if (lodKeys.length > 1) add('budget', 'B4', 'Each LOD clearly lighter than the one before', notDown.length ? 'warn' : 'pass', notDown.join('; ') || lodKeys.map((i) => `LOD${i} ${fmt(lods[i].tris)}`).join(' · '), 'Aim for about half the triangles per step.');
+      const ratioIssues = [];
+      for (const [i, [lo, hi], label] of [[1, FIXED.lod1Ratio, '50%'], [2, FIXED.lod2Ratio, '20%']]) {
+        if (!lods[i]) continue;
+        const r = lods[i].tris / L0.tris;
+        if (r < lo || r > hi) ratioIssues.push(`LOD${i} is ${pct(r)} of LOD0 (aim ${label}, ${Math.round(lo * 100)}–${Math.round(hi * 100)}%)`);
+      }
+      if (lodKeys.length > 1) add('budget', 'B6', 'LOD ratios: LOD1 ≈ 50%, LOD2 ≈ 20% of LOD0', ratioIssues.length ? 'warn' : 'pass',
+        ratioIssues.join('; ') || lodKeys.slice(1).filter((i) => i <= 2).map((i) => `LOD${i} ${pct(lods[i].tris / L0.tris)}`).join(' · '),
+        'Decimate LOD1 to about half of LOD0 and LOD2 to about a fifth.');
       const outline = [];
       for (const [, set] of Object.entries(groups)) {
         const base = set[0]; if (!base) continue;
@@ -126,11 +144,11 @@ export function runRules(F, T, images, budget, req, form) {
           const o = set[i]; if (!o) continue;
           for (const ax of ['x', 'y', 'z']) {
             const a = base.size[ax], b = o.size[ax];
-            if (Math.abs(a - b) > Math.max(0.05, a * FIXED.lodOutlineTol)) { outline.push(`${o.name}: ${ax === 'y' ? 'height' : ax.toUpperCase() + ' size'} ${m(b)} vs ${m(a)}`); break; }
+            if (Math.abs(a - b) > Math.max(0.02, a * FIXED.lodOutlineTol)) { outline.push(`${o.name}: ${ax === 'y' ? 'height' : ax.toUpperCase() + ' size'} ${m(b)} vs ${m(a)}`); break; }
           }
         }
       }
-      if (lodKeys.length > 1) add('budget', 'B5', 'LODs keep the silhouette (same bounds)', outline.length ? 'fail' : 'pass', outline.length ? list(outline, 6) : 'All LODs match LOD0 bounds within 5%.', 'Reduce detail inside the silhouette; never drop roofs, corners or overall height.');
+      if (lodKeys.length > 1) add('budget', 'B5', 'LODs keep the silhouette (same bounds)', outline.length ? 'fail' : 'pass', outline.length ? list(outline, 6) : `All LODs match LOD0 bounds and height within ${FIXED.lodOutlineTol * 100}%.`, 'Reduce detail inside the silhouette; never drop roofs, corners or overall height.');
     }
   }
   const caps = [budget.lod0, budget.lod1, budget.lod2, budget.lod3];
@@ -138,7 +156,7 @@ export function runRules(F, T, images, budget, req, form) {
     const cap = caps[i]; const L = lods[i];
     if (!cap) continue;
     const over = L.tris > cap;
-    add('budget', 'B3_' + i, `LOD${i} within ${fmt(cap)} triangles`, over ? 'fail' : 'pass', `${fmt(L.tris)} triangles.`,
+    add('budget', 'B3_' + i, `LOD${i} within ${fmt(cap)} triangles`, over ? (nanite ? 'warn' : 'fail') : 'pass', `${fmt(L.tris)} triangles.${over && nanite ? ' (Nanite: warning only.)' : ''}`,
       over ? `Remove ${fmt(L.tris - cap)} triangles: delete hidden faces, bake small detail into the normal map, simplify flat areas.` : '', L.meshes.map((x) => x.name));
   }
 
@@ -177,6 +195,27 @@ export function runRules(F, T, images, budget, req, form) {
       const g = FIXED.gridCm / 100;
       const offGrid = [['width', size.x], ['depth', size.z]].filter(([, v]) => v > 0.3 && Math.abs(v / g - Math.round(v / g)) * g > 0.01).map(([k, v]) => `${k} ${cm(v)}`);
       add('scale', 'S4', 'Piece size fits a 50 cm grid', offGrid.length ? 'warn' : 'pass', offGrid.join('; '), 'Make lengths multiples of 50 cm so pieces line up without gaps.');
+    } else if (piv === 'frontEdge' || piv === 'empty') {
+      const tol = Math.max(0.05, 0.02 * Math.max(size.x, size.z));
+      const want = (req.pivotEmpty || '').toLowerCase();
+      const emp = want ? F.empties.find((e) => e.name.toLowerCase() === want) : null;
+      const edges = [[(bb.min.x + bb.max.x) / 2, bb.min.z], [(bb.min.x + bb.max.x) / 2, bb.max.z], [bb.min.x, (bb.min.z + bb.max.z) / 2], [bb.max.x, (bb.min.z + bb.max.z) / 2]];
+      const onEdge = (x, z) => edges.some(([ex, ez]) => Math.hypot(x - ex, z - ez) <= tol);
+      const grounded = (y) => Math.abs(y - bb.min.y) <= FIXED.groundTolCm / 100 + 0.01;
+      if (piv === 'empty') {
+        if (!want) add('scale', 'S3', 'Pivot empty / locator', 'fail', 'No empty name given in the form.', 'Type the name of the empty that marks the pivot.');
+        else if (!emp) add('scale', 'S3', `Pivot empty "${req.pivotEmpty}" present`, 'fail', `Not found. Empties in the file: ${list(F.empties.map((e) => e.name), 10) || 'none'}.`, `Add an empty / locator named ${req.pivotEmpty} at the pivot point and export it with the mesh.`);
+        else {
+          const p = emp.position;
+          add('scale', 'S3', `Pivot empty "${emp.name}" at ground level`, grounded(p.y) ? 'pass' : 'fail', `At X ${cm(p.x)}, Y ${cm(-p.z)}, Z ${cm(p.y)}.`, 'Move the empty down to the base of the model (Z = 0).');
+        }
+      } else {
+        const originOk = onEdge(0, 0) && Math.abs(bb.min.y) <= FIXED.groundTolCm / 100;
+        const empOk = emp && onEdge(emp.position.x, emp.position.z) && grounded(emp.position.y);
+        add('scale', 'S3', 'Pivot at front edge centre (bottom)', originOk || empOk ? 'pass' : 'fail',
+          originOk ? 'Origin is at the middle of a bottom edge.' : empOk ? `Empty "${emp.name}" marks the front edge centre.` : `Origin is not at the middle of a bottom edge${want ? (emp ? ` and empty "${emp.name}" is not there either` : ` and empty "${req.pivotEmpty}" was not found`) : ''}.`,
+          'Put the origin (or the named empty) at Z = 0 in the middle of the front / entrance edge.');
+      }
     } else if (piv === 'inside') {
       const inside = bb.clone().expandByScalar(0.01).containsPoint({ x: 0, y: 0, z: 0 });
       add('scale', 'S3', 'Pivot inside the model', inside ? 'pass' : 'fail', inside ? 'Check it sits where the item is held / hinged.' : 'Origin is outside the model bounds.', 'Put the origin on the grip / hinge / natural rotation point.');
@@ -188,7 +227,7 @@ export function runRules(F, T, images, budget, req, form) {
     }
     if (req.maxPartM) {
       const tooLong = renderL0.filter((x) => Math.max(x.size.x, x.size.y, x.size.z) > req.maxPartM + 0.01);
-      add('scale', 'S6', `No mesh part longer than ${req.maxPartM} m`, tooLong.length ? 'fail' : 'pass', tooLong.map((x) => `${x.name}: ${m(Math.max(x.size.x, x.size.y, x.size.z))}`).join('; '), `Split big meshes into parts ≤ ${req.maxPartM} m (better culling and lightmaps).`, tooLong.map((x) => x.name));
+      add('scale', 'S6', `No mesh part longer than ${req.maxPartM} m`, tooLong.length ? 'fail' : 'pass', tooLong.map((x) => `${x.name}: ${m(Math.max(x.size.x, x.size.y, x.size.z))}`).join('; '), `Split big meshes into parts ≤ ${req.maxPartM} m (better culling, streaming and lightmap resolution).`, tooLong.map((x) => x.name));
     }
     if (kind === 'weapon') {
       const okX = size.x >= size.y && size.x >= size.z;
@@ -199,7 +238,9 @@ export function runRules(F, T, images, budget, req, form) {
   const scaled = F.render.filter((x) => ['x', 'y', 'z'].some((k) => Math.abs(Math.abs(x.scale[k]) - 1) > 0.001)).map((x) => `${x.name} (${['x', 'y', 'z'].map((k) => +x.scale[k].toFixed(3)).join(', ')})`);
   add('scale', 'S8', 'Transforms applied (scale 1, no negative scale)', mirrored.length ? 'fail' : scaled.length ? 'warn' : 'pass',
     [mirrored.length ? 'Negative scale: ' + list(mirrored) : '', scaled.length ? 'Scale not 1: ' + list(scaled, 4) : ''].filter(Boolean).join('. '),
-    'Blender: Ctrl+A › All Transforms before export; recalculate normals after applying a negative scale.', mirrored);
+    scaled.length && F.render.some((x) => ['x', 'y', 'z'].every((k) => Math.abs(Math.abs(x.scale[k]) - 100) < 0.5 || Math.abs(Math.abs(x.scale[k]) - 0.01) < 1e-4))
+      ? 'Scale 100 (or 0.01) is the usual Blender FBX export with "Apply Unit" off and centimetre units. The engine compensates, so it is only a warning. To clean it: export with Apply Unit on / "Apply Scalings: FBX Units Scale", or apply the scale before export.'
+      : 'Blender: Ctrl+A › All Transforms before export; recalculate normals after applying a negative scale.', mirrored);
 
   // ---------------- GEOMETRY ----------------
   const geoRule = (id, title, key, status, fix, unit = '') => {
@@ -214,6 +255,10 @@ export function runRules(F, T, images, budget, req, form) {
   geoRule('G5', 'Normals face outwards', 'inward', 'fail', 'Recalculate Outside (Shift+N); check with the Face Orientation overlay (blue = out).', ' inside-out part(s)');
   geoRule('G6', 'No loose tiny parts', 'tiny', 'warn', 'Blender: Mesh › Clean Up › Delete Loose.', ' tiny piece(s)');
   geoRule('G8', 'Open edges (holes)', 'boundary', 'warn', 'Fine for flat cards (leaves, glass panes); close holes elsewhere.', ' open edges');
+  if (req.exteriorOnly) {
+    const inner = [...F.render, ...F.collision].map((x) => x.name).filter((n) => /interior|floor|stair/i.test(n));
+    add('geometry', 'G10', 'Exterior only: no interior, floor or stairs parts', inner.length ? 'warn' : 'pass', list(inner), 'Delete interior parts from an exterior-only model (deliver the interior as its own asset).', inner);
+  }
   add('geometry', 'G9', 'No interior / hidden faces', 'info', 'Cannot be fully auto-checked: look in X-ray for faces nobody will ever see.');
 
   // ---------------- UV ----------------
@@ -222,9 +267,9 @@ export function runRules(F, T, images, budget, req, form) {
   const many = F.render.filter((x) => x.uvChannels > 2).map((x) => `${x.name} (${x.uvChannels})`);
   add('uv', 'U7', 'Max 2 UV channels', many.length ? 'warn' : 'pass', list(many), 'Delete unused UV maps.');
   const w0 = F.render.filter((x) => x.uv0);
-  if (w0.length && kind !== 'building' && kind !== 'kit') {
+  if (w0.length) {
     const ovl0 = w0.filter((x) => x.uv0.overlapPct > 0.002);
-    add('uv', 'U8', 'UV0 has no overlapping islands', ovl0.length ? 'warn' : 'pass', ovl0.map((x) => `${x.name}: ${pct(x.uv0.overlapPct)}`).join('; '), 'Overlaps are OK only for deliberate mirroring / tiling; otherwise texture painting and baking break.', ovl0.map((x) => x.name));
+    add('uv', 'U8', 'UV0 overlaps (texture UV)', ovl0.length ? 'info' : 'pass', ovl0.map((x) => `${x.name}: ${pct(x.uv0.overlapPct)}`).join('; '), 'Fine for tiling, trim sheets, atlases and mirroring. Only a problem if you bake unique maps (AO, normal) into UV0.', ovl0.map((x) => x.name));
   }
   if (req.texelDensity && L0) {
     const bcs = T.filter((t) => t.kind === 'BC');
@@ -236,7 +281,7 @@ export function runRules(F, T, images, budget, req, form) {
       add('uv', 'U10', `Texel density ≈ ${req.texelDensity} px/cm`, ok ? 'pass' : 'warn', `${d.toFixed(2)} px/cm with a ${texRes}px texture${bcs.length ? '' : ' (assumed)'}.`, 'Scale UV islands so every asset has about the same pixels per cm.');
     }
   }
-  if (req.lighting === 'baked') {
+  if (LM.uv1) {
     const noUV1 = F.render.filter((x) => !x.hasUV1).map((x) => x.name);
     add('uv', 'U2', 'Lightmap UV (UV1) on every mesh and LOD', noUV1.length ? 'fail' : 'pass', list(noUV1), 'Add a 2nd UV map, Lightmap Pack / Smart UV Project, then Pack Islands with margin.', noUV1);
     const withUV1 = F.render.filter((x) => x.uv1);
@@ -246,14 +291,14 @@ export function runRules(F, T, images, budget, req, form) {
     add('uv', 'U4', 'Lightmap UV has 0% overlap', ovl.length ? 'fail' : (withUV1.length ? 'pass' : 'skip'), ovl.map((x) => `${x.name}: ${pct(x.uv1.overlapPct)}`).join('; '), 'Every face needs its own lightmap space — no stacked or mirrored islands.', ovl.map((x) => x.name));
     const pad = withUV1.filter((x) => x.uv1.paddingIslands > 0);
     add('uv', 'U5', `Lightmap padding ≥ ${form.paddingPx}px @ ${form.lightmapRes}px`, pad.length ? 'fail' : (withUV1.length ? 'pass' : 'skip'), pad.map((x) => `${x.name}: ${x.uv1.paddingIslands} island(s) too close`).join('; '), `Pack Islands with margin ≈ ${(form.paddingPx / form.lightmapRes).toFixed(3)}.`, pad.map((x) => x.name));
-    const usage = withUV1.filter((x) => { const b = x.uv1.bounds; return (b.maxU - b.minU) < 0.9 || (b.maxV - b.minV) < 0.9 || x.uv1.coverage < 0.3; });
-    add('uv', 'U6', 'Lightmap UV fills the 0–1 square', usage.length ? 'warn' : (withUV1.length ? 'pass' : 'skip'), usage.map((x) => `${x.name}: ${pct(x.uv1.coverage)} used`).join('; '), 'Scale islands up to use the space.', usage.map((x) => x.name));
+    const usage = withUV1.filter((x) => x.uv1.coverage < FIXED.lightmapCoverage);
+    add('uv', 'U6', `Lightmap UV uses the space (≥ ${FIXED.lightmapCoverage * 100}%)`, usage.length ? 'warn' : (withUV1.length ? 'pass' : 'skip'), usage.map((x) => `${x.name}: ${pct(x.uv1.coverage)} used`).join('; '), 'Scale islands up to use the space.', usage.map((x) => x.name));
   }
 
   // ---------------- MATERIALS ----------------
   if (L0) {
-    const perMesh = renderL0.filter((x) => x.usedSlots > budget.materials).map((x) => `${x.name}: ${x.usedSlots}`);
-    add('materials', 'MT1', `Max ${budget.materials} material slot(s) per mesh`, perMesh.length ? 'fail' : 'pass', perMesh.join('; ') || `${L0.materials.size} material(s): ${list([...L0.materials])}.`, 'Merge materials with an atlas or trim sheet. Each slot is one extra draw call per LOD.');
+    const nMat = L0.materials.size;
+    add('materials', 'MT1', `Max ${budget.materials} material(s) for the whole asset`, nMat > budget.materials ? 'fail' : 'pass', `${nMat} material(s) across all parts: ${list([...L0.materials])}.`, 'Merge materials with an atlas or trim sheet. Each slot is one extra draw call per LOD.');
     const draws = renderL0.reduce((s, x) => s + x.usedSlots, 0);
     add('materials', 'MT2', 'Draw calls (LOD0)', 'info', `${draws} draw call(s) = mesh parts × material slots.`);
   }
@@ -281,7 +326,10 @@ export function runRules(F, T, images, budget, req, form) {
     const unknown = T.filter((t) => !t.kind).map((t) => t.name);
     if (req.naming && ue) {
       const bad = T.filter((t) => !t.prefixed || !t.kind).map((t) => t.name);
-      add('textures', 'T2', 'Texture names T_<Name>_<Map>', bad.length ? 'fail' : 'pass', list(bad), 'Rename like T_Name_BC.png, T_Name_N.png, T_Name_ORM.png.');
+      const noAsset = asset ? T.filter((t) => t.prefixed && t.kind && !t.name.toLowerCase().startsWith(`t_${asset.toLowerCase()}`)).map((t) => t.name) : [];
+      add('textures', 'T2', `Texture names T_${asset || '<Asset>'}_<Slot>_<Map>`, bad.length ? 'fail' : noAsset.length ? 'warn' : 'pass',
+        [bad.length ? 'Wrong format: ' + list(bad) : '', noAsset.length ? `Missing asset name "${asset}": ` + list(noAsset) : ''].filter(Boolean).join('. '),
+        `Rename like T_${asset || 'Asset'}_Wall_BC.png, T_${asset || 'Asset'}_Wall_N.png, T_${asset || 'Asset'}_Wall_ORM.png.`);
     } else if (unknown.length) {
       add('textures', 'T2', 'Texture map type readable from the name', 'warn', list(unknown), 'End file names with the map type: _BaseColor, _Normal, _Roughness, _Metallic, _AO or _ORM.');
     }
@@ -309,6 +357,8 @@ export function runRules(F, T, images, budget, req, form) {
       else if (t.kind === 'N' && Math.max(s[0], s[1]) < 0.004) flat.push({ sev: 'warn', msg: `${t.name}: normal map has no detail` });
     }
     add('textures', 'T8', 'No flat / empty maps', flat.some((f) => f.sev === 'fail') ? 'fail' : flat.length ? 'warn' : 'pass', flat.map((f) => f.msg).join('; '), 'Bake real AO and paint roughness variation; if a map is truly constant, drop it and use a value in the material.');
+    const whiteGlass = T.filter((t) => t.kind === 'BC' && /glass|window/i.test(t.name) && t.mean && Math.min(t.mean[0], t.mean[1], t.mean[2]) > 0.95).map((t) => t.name);
+    if (whiteGlass.length) add('textures', 'T14', 'Glass base colour is not pure white', 'warn', list(whiteGlass), 'Tint glass slightly (grey / blue-green); pure white glass looks like plastic.');
     const normals = T.filter((t) => t.kind === 'N' && t.mean);
     const badN = normals.filter((t) => t.mean[2] < 0.6 || Math.abs(t.mean[0] - 0.5) > 0.12 || Math.abs(t.mean[1] - 0.5) > 0.12).map((t) => t.name);
     if (normals.length) add('textures', 'T9', 'Normal maps are tangent-space', badN.length ? 'fail' : 'pass', badN.length ? `Not bluish/neutral: ${list(badN)}` : '', 'Bake a tangent-space normal map (not object-space, not a height map).');
@@ -339,7 +389,7 @@ export function runRules(F, T, images, budget, req, form) {
       add('collision', 'C1', 'Collision meshes present', 'fail', 'No collision meshes found.', ue ? 'Add simple convex hulls named UCX_<MeshName>_01, _02… (no material).' : 'Add simple box / convex meshes named COL_<Name> (or <Name>_col) for the colliders.');
     } else {
       add('collision', 'C1', 'Collision meshes present', 'pass', `${Cl.length} hull(s).`);
-      const nonConvex = [], outside = [], heavy = [], noMesh = [];
+      const nonConvex = [], outside = [], heavy = [], noMesh = [], bigHull = [];
       const renderByName = new Map(F.render.map((x) => [x.name.toLowerCase(), x]));
       for (const h of Cl) {
         let mesh = null;
@@ -353,11 +403,14 @@ export function runRules(F, T, images, budget, req, form) {
         const ref = mesh ? mesh.bbox : (L0 ? L0.bbox : null);
         if (ref && !ref.clone().expandByScalar(0.1).containsBox(h.bbox)) outside.push(h.name);
         if (h.tris > 64) heavy.push(`${h.name} (${h.tris} tris)`);
+        const hl = Math.max(h.size.x, h.size.y, h.size.z);
+        if (req.maxPartM && hl > req.maxPartM + 0.01) bigHull.push(`${h.name} (${m(hl)})`);
       }
       if (ue) add('collision', 'C2', 'UCX_<MeshName>_NN names match a mesh', noMesh.length ? 'fail' : 'pass', list(noMesh), 'Name each hull after its render mesh: UCX_SM_Name_01 for SM_Name.', noMesh);
       add('collision', 'C3', 'Hulls are convex', nonConvex.length ? 'fail' : 'pass', list(nonConvex), 'Use boxes or Convex Hull; split L-shapes into several boxes.');
       add('collision', 'C5', 'Hulls sit inside the model', outside.length ? 'fail' : 'pass', list(outside), 'Snap hulls to the visible surfaces.', outside);
       add('collision', 'C6', 'Hulls are simple (≤ 64 tris)', heavy.length ? 'warn' : 'pass', list(heavy), 'Use plain boxes where possible.');
+      if (req.maxPartM) add('collision', 'C7', `No hull longer than ${req.maxPartM} m`, bigHull.length ? 'fail' : 'pass', list(bigHull), `Split big hulls into pieces ≤ ${req.maxPartM} m, matching the mesh parts.`);
     }
   }
 

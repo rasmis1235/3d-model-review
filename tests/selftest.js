@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { collectFacts } from '../js/analyze.js';
 import { runRules, summarize } from '../js/rules.js';
-import { buildBudget, FIXED } from '../js/presets.js';
+import { buildBudget, FIXED, typesForSize } from '../js/presets.js';
 import { analyzeTexture, classifyImages } from '../js/textures.js';
 
 // Box asset with a clean non-overlapping UV layout (3x2 grid of faces).
@@ -34,8 +34,10 @@ function scene(o) {
   if (o.overlapUV1) s.children[0].geometry.setAttribute('uv1', new THREE.BoxGeometry(...o.dims, 10, 4, 5).attributes.uv.clone());
   if (o.offPivot) s.children.forEach((c) => c.geometry.translate(o.dims[0] * 0.4, 0, 0));
   if (o.defaultName) s.children[0].name = 'Cube.001';
+  if (o.rename0) s.children[0].name = o.rename0;
+  if (o.frontPivot) s.children.forEach((c) => c.geometry.translate(0, 0, o.dims[2] / 2));
   if (!o.noCollision) {
-    const hb = new THREE.BoxGeometry(...o.dims).translate(o.offPivot ? o.dims[0] * 0.4 : 0, o.dims[1] / 2, 0);
+    const hb = new THREE.BoxGeometry(...o.dims).translate(o.offPivot ? o.dims[0] * 0.4 : 0, o.dims[1] / 2, o.frontPivot ? o.dims[2] / 2 : 0);
     const hull = new THREE.Mesh(hb, new THREE.MeshBasicMaterial());
     hull.name = o.collisionName;
     s.add(hull);
@@ -89,7 +91,7 @@ const SETUPS = {
   unreal: {
     engine: 'unreal', category: 'buildingSmall', usf: 1, texSet: 'orm', normal: 'directx', lighting: 'baked',
     scene: { prefix: 'SM_Test', dims: [2000, 800, 1000], uv1: true, uv0Unique: false, mat: 'M_Test_Exterior', collisionName: 'UCX_SM_Test_01' },
-    file: 'SM_Test.fbx', naming: true,
+    file: 'SM_Test.fbx', naming: true, maxPartM: 30, exteriorOnly: true,
   },
   // Unity, medium prop, dynamic lighting, metres
   unity: {
@@ -109,8 +111,8 @@ async function review(setupKey, change = {}) {
   const images = classifyImages(files);
   const tex = await Promise.all(images.textures.map(analyzeTexture));
   const budget = buildBudget(su.category, 'mobile');
-  const req = { lods: 3, lighting: su.lighting, pivot: 'bottomCentre', texSet: su.texSet, normal: su.normal, collision: true, naming: su.naming, screenshots: false, licence: false, maxPartM: 0, texelDensity: 0, sockets: '', skeleton: 'any' };
-  const form = { assetName: 'Test', platform: 'mobile', engine: su.engine, normalConvention: su.normal, lightmapRes: 256, paddingPx: 2, brief: {} };
+  const req = { lods: 3, lighting: su.lighting, pivot: 'bottomCentre', texSet: su.texSet, normal: su.normal, collision: true, naming: su.naming, screenshots: false, licence: false, maxPartM: su.maxPartM || 0, texelDensity: 0, sockets: '', skeleton: 'any', exteriorOnly: !!su.exteriorOnly, pivotEmpty: '', ...(change.req || {}) };
+  const form = { assetName: 'Test', platform: change.platform || 'mobile', engine: su.engine, normalConvention: su.normal, lightmapRes: 256, paddingPx: 2, brief: {} };
   const results = runRules(facts, tex, images, budget, req, form);
   return { results, summary: summarize(results) };
 }
@@ -132,7 +134,17 @@ export async function run() {
     ['unreal', 'flat white AO → T8', { flatAO: true }, 'T8'],
     ['unreal', 'RGBA base colour → T7 warn', { rgbaBC: true }, 'T7', 'warn'],
     ['unreal', 'JPEG normal map → T4', { jpegNormal: true }, 'T4'],
-    ['unreal', '"Wooden Crate 1.fbx" → F2', { fileName: 'Wooden Crate 1.fbx' }, 'F2'],
+    ['unreal', '"Wooden Crate 1.fbx" with good mesh names → F2 warn', { fileName: 'Wooden Crate 1.fbx' }, 'F2', 'warn'],
+    ['unreal', 'bad file name + default mesh name → F2 fail', { fileName: 'Wooden Crate 1.fbx', defaultName: true }, 'F2'],
+    ['unreal', '40 m part over 30 m → S6', { dims: [4000, 800, 1000] }, 'S6'],
+    ['unreal', '40 m hull over 30 m → C7', { dims: [4000, 800, 1000] }, 'C7'],
+    ['unreal', 'stationary + overlapping UV1 → U4', { overlapUV1: true, req: { lighting: 'stationary' } }, 'U4'],
+    ['unreal', 'Lumen/Nanite: missing LOD2 is only info → B1 info', { dropLod2: true, req: { lighting: 'lumen' }, platform: 'pc' }, 'B1', 'info'],
+    ['unreal', 'Lumen/Nanite on mobile → B0 warn', { req: { lighting: 'lumen' } }, 'B0', 'warn'],
+    ['unreal', 'exterior only + interior part → G10 warn', { rename0: 'SM_Test_Interior_LOD0' }, 'G10', 'warn'],
+    ['unreal', 'pivot empty missing → S3', { req: { pivot: 'empty', pivotEmpty: 'PIVOT_Front' } }, 'S3'],
+    ['unity', 'front edge pivot → S3 pass', { frontPivot: true, req: { pivot: 'frontEdge' } }, 'S3', 'pass'],
+    ['unity', 'centre pivot when front edge wanted → S3', { req: { pivot: 'frontEdge' } }, 'S3'],
     ['unity', 'pivot not at bottom centre → S3', { offPivot: true }, 'S3'],
     ['unity', 'default object name → N0', { defaultName: true }, 'N0'],
     ['unity', 'missing LOD2 → B1', { dropLod2: true }, 'B1'],
@@ -141,5 +153,7 @@ export async function run() {
     const r = await review(key, change);
     expect(`${key}: ${label}`, is(r, id, st), is(r, id, st) ? '' : bad(r).join(' | '));
   }
+  const fits = typesForSize(146.5);
+  expect('146.5 m model → suggests a building type', fits.length > 0 && fits.every((k) => k.startsWith('building')), fits.join(', '));
   return report;
 }
