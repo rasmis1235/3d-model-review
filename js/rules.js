@@ -353,6 +353,7 @@ export function runRules(F, T, images, budget, req, form) {
         if (s[0] < 0.01) flat.push({ sev: 'fail', msg: `${t.name}: AO (R) is flat${mu[0] > 0.95 ? ' white' : ''}` });
         if (s[1] < 0.01) flat.push({ sev: 'fail', msg: `${t.name}: roughness (G) is one value (${mu[1].toFixed(2)})` });
       } else if ((t.kind === 'AO' || t.kind === 'R') && Math.max(s[0], s[1], s[2]) < 0.01) flat.push({ sev: 'fail', msg: `${t.name}: one flat value` });
+      else if (/glass|window/i.test(t.name) && (t.kind === 'BC' || t.kind === 'N')) continue; // constant glass maps are normal
       else if (t.kind === 'BC' && Math.max(s[0], s[1], s[2]) < 0.01) flat.push({ sev: 'warn', msg: `${t.name}: one flat colour` });
       else if (t.kind === 'N' && Math.max(s[0], s[1]) < 0.004) flat.push({ sev: 'warn', msg: `${t.name}: normal map has no detail` });
     }
@@ -390,6 +391,8 @@ export function runRules(F, T, images, budget, req, form) {
     } else {
       add('collision', 'C1', 'Collision meshes present', 'pass', `${Cl.length} hull(s).`);
       const nonConvex = [], outside = [], heavy = [], noMesh = [], bigHull = [];
+      const modelSize = L0 ? L0.bbox.getSize(L0.bbox.min.clone()) : null;
+      const hullTol = Math.max(0.1, modelSize ? 0.01 * Math.max(modelSize.x, modelSize.y, modelSize.z) : 0);
       const renderByName = new Map(F.render.map((x) => [x.name.toLowerCase(), x]));
       for (const h of Cl) {
         let mesh = null;
@@ -401,14 +404,17 @@ export function runRules(F, T, images, budget, req, form) {
         } else if (ue) noMesh.push(h.name);
         if (h.geo.convexError != null && h.geo.convexError > 0.01) nonConvex.push(`${h.name} (${m(h.geo.convexError)} dent)`);
         const ref = mesh ? mesh.bbox : (L0 ? L0.bbox : null);
-        if (ref && !ref.clone().expandByScalar(0.1).containsBox(h.bbox)) outside.push(h.name);
+        if (ref) {
+          const d = Math.max(ref.min.x - h.bbox.min.x, h.bbox.max.x - ref.max.x, ref.min.y - h.bbox.min.y, h.bbox.max.y - ref.max.y, ref.min.z - h.bbox.min.z, h.bbox.max.z - ref.max.z);
+          if (d > hullTol) outside.push(`${h.name} (${cm(d)} out)`);
+        }
         if (h.tris > 64) heavy.push(`${h.name} (${h.tris} tris)`);
         const hl = Math.max(h.size.x, h.size.y, h.size.z);
         if (req.maxPartM && hl > req.maxPartM + 0.01) bigHull.push(`${h.name} (${m(hl)})`);
       }
       if (ue) add('collision', 'C2', 'UCX_<MeshName>_NN names match a mesh', noMesh.length ? 'fail' : 'pass', list(noMesh), 'Name each hull after its render mesh: UCX_SM_Name_01 for SM_Name.', noMesh);
       add('collision', 'C3', 'Hulls are convex', nonConvex.length ? 'fail' : 'pass', list(nonConvex), 'Use boxes or Convex Hull; split L-shapes into several boxes.');
-      add('collision', 'C5', 'Hulls sit inside the model', outside.length ? 'fail' : 'pass', list(outside), 'Snap hulls to the visible surfaces.', outside);
+      add('collision', 'C5', `Hulls sit inside the model (±${cm(hullTol)})`, outside.length ? 'fail' : 'pass', list(outside), 'Snap hulls to the visible surfaces.', outside.map((x) => x.replace(/ \(.*$/, '')));
       add('collision', 'C6', 'Hulls are simple (≤ 64 tris)', heavy.length ? 'warn' : 'pass', list(heavy), 'Use plain boxes where possible.');
       if (req.maxPartM) add('collision', 'C7', `No hull longer than ${req.maxPartM} m`, bigHull.length ? 'fail' : 'pass', list(bigHull), `Split big hulls into pieces ≤ ${req.maxPartM} m, matching the mesh parts.`);
     }
