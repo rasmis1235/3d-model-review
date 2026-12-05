@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3D Model Review — free game-asset checker</title>
+  <meta name="description" content="Upload a 3D model, pick your engine, platform and budget, and get a list of what to fix. Runs in your browser.">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/build/three.module.js",
+      "three/addons/": "./vendor/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <div>
+        <h1>3D Model Review</h1>
+        <p>Free game-asset checker · runs in your browser, your files never leave your computer</p>
+      </div>
+    </div>
+    <nav><a href="#rules">What is checked</a></nav>
+  </header>
+
+  <main class="layout">
+    <section class="panel form-panel">
+      <form id="reviewForm" autocomplete="off">
+        <h2>1 · About the model</h2>
+        <div class="row">
+          <label>Your name <input name="artist" placeholder="optional"></label>
+          <label>Asset name (no spaces) <input name="assetName" placeholder="e.g. WoodenCrate" pattern="[A-Za-z0-9]*" title="Letters and numbers only"></label>
+        </div>
+        <div class="row three">
+          <label>Engine <select name="engine" id="engine"></select></label>
+          <label>Platform <select name="platform" id="platform"></select></label>
+          <label>Asset type <select name="category" id="category"></select></label>
+        </div>
+
+        <h2>2 · Budget <small>(suggested for your choices — change to match your brief)</small></h2>
+        <div class="row four">
+          <label>LOD0 triangles <input name="lod0" type="number" min="0"></label>
+          <label>LOD1 triangles <input name="lod1" type="number" min="0"></label>
+          <label>LOD2 triangles <input name="lod2" type="number" min="0"></label>
+          <label>LOD3 triangles <input name="lod3" type="number" min="0" placeholder="—"></label>
+        </div>
+        <div class="row four">
+          <label>Material slots <input name="materials" type="number" min="1"></label>
+          <label>Max texture (px) <input name="texMax" type="number" min="64" step="64"></label>
+          <label>Max bones <input name="bones" type="number" min="1"></label>
+          <label>Max file size (MB) <input name="fileMB" type="number" min="1"></label>
+        </div>
+
+        <h2>3 · Requirements</h2>
+        <div class="row three">
+          <label>LOD levels needed
+            <select name="lods"><option value="1">1 (no LODs)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
+          </label>
+          <label>Lighting
+            <select name="lighting"><option value="dynamic">Dynamic (no lightmap)</option><option value="baked">Baked lightmaps (needs UV1)</option></select>
+          </label>
+          <label>Pivot / origin
+            <select name="pivot">
+              <option value="bottomCentre">Bottom centre</option>
+              <option value="corner">Bottom corner (modular grid)</option>
+              <option value="inside">Inside the model (grip, hinge…)</option>
+              <option value="none">Don't check</option>
+            </select>
+          </label>
+        </div>
+        <div class="row three">
+          <label>Texture set
+            <select name="texSet"><option value="orm">BaseColor + Normal + ORM</option><option value="separate">BaseColor + Normal + Rough + Metal</option><option value="any">Any</option></select>
+          </label>
+          <label>Normal maps you made are
+            <select name="normalConvention"><option value="">— choose —</option><option value="directx">DirectX (Y−)</option><option value="opengl">OpenGL (Y+)</option></select>
+          </label>
+          <label id="lmWrap">Lightmap resolution
+            <select name="lightmapRes"><option>64</option><option>128</option><option selected>256</option><option>512</option><option>1024</option></select>
+          </label>
+        </div>
+        <div class="checks">
+          <label class="chk"><input type="checkbox" name="collision"> Collision meshes required</label>
+          <label class="chk"><input type="checkbox" name="naming"> Check engine naming (SM_, M_, T_…)</label>
+          <label class="chk"><input type="checkbox" name="screenshots"> Screenshots required</label>
+          <label class="chk"><input type="checkbox" name="requireLicence"> Source / licence required</label>
+        </div>
+        <details class="more">
+          <summary>More options</summary>
+          <div class="row three">
+            <label>Reference length (m) <input name="briefLength" type="number" min="0" step="0.01"></label>
+            <label>Reference width (m) <input name="briefWidth" type="number" min="0" step="0.01"></label>
+            <label>Reference height (m) <input name="briefHeight" type="number" min="0" step="0.01"></label>
+          </div>
+          <div class="row three">
+            <label>Max part length (m) <input name="maxPartM" type="number" min="0" step="1" placeholder="off"></label>
+            <label>Texel density (px/cm) <input name="texelDensity" type="number" min="0" step="0.01" placeholder="off"></label>
+            <label>Skeleton
+              <select name="skeleton"><option value="any">Any (count bones)</option><option value="mannequin">UE5 Mannequin</option></select>
+            </label>
+          </div>
+          <div class="row">
+            <label>Required sockets / attach points <input name="sockets" placeholder="e.g. Muzzle, Grip"></label>
+            <label>Source / licence <input name="licence" placeholder="e.g. own work · CC0 scan"></label>
+          </div>
+        </details>
+
+        <h2>4 · Files</h2>
+        <div id="drop" class="drop" tabindex="0">
+          <input id="fileInput" type="file" multiple accept=".fbx,.glb,.gltf,.png,.jpg,.jpeg,.tga,.webp" hidden>
+          <strong>Drop files here</strong> or <button type="button" id="browse" class="link">browse</button>
+          <span>1 model (FBX or GLB) + its textures (PNG/TGA) + optional screenshots</span>
+        </div>
+        <ul id="fileList" class="file-list"></ul>
+
+        <button id="runBtn" class="primary" type="submit" disabled>Review model</button>
+        <p id="status" class="status" role="status"></p>
+      </form>
+    </section>
+
+    <section class="panel view-panel">
+      <div class="view-head">
+        <h2>Preview</h2>
+        <div class="toolbar">
+          <div class="seg" id="lodSeg">
+            <button data-lod="0" class="on">LOD0</button><button data-lod="1">LOD1</button><button data-lod="2">LOD2</button><button data-lod="3">LOD3</button><button data-lod="all">All</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="wire"> Wireframe</label>
+          <label class="chk"><input type="checkbox" id="coll" checked> Collision</label>
+        </div>
+      </div>
+      <div id="viewer" class="viewer"><div class="empty">Your model appears here after the review</div></div>
+      <div class="uv-head">
+        <h3 id="uvTitle">UV layout</h3>
+        <select id="uvMesh"></select>
+        <span class="legend"><i class="sw ov"></i>overlap <i class="sw pad"></i>padding too small</span>
+      </div>
+      <canvas id="uvCanvas" class="uv"></canvas>
+    </section>
+  </main>
+
+  <section id="report" class="panel report" hidden></section>
+
+  <section id="rules" class="panel rulebook">
+    <h2>What is checked</h2>
+    <div id="ruleBook"></div>
+  </section>
+
+  <section class="panel history">
+    <h2>Recent reviews on this computer</h2>
+    <ul id="history"></ul>
+  </section>
+
+  <footer>Free tool · checks run locally with three.js · nothing is uploaded</footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

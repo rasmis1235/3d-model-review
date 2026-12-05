@@ -1,0 +1,409 @@
+import { FIXED, ENGINES, MANNEQUIN_CORE, MANNEQUIN_FAMILY } from './presets.js';
+
+// status: fail (must fix) | warn (should fix) | pass | info (manual / FYI) | skip
+export const CATEGORY_LABELS = [
+  ['file', 'File & export'],
+  ['naming', 'Naming'],
+  ['budget', 'Triangle budget & LODs'],
+  ['scale', 'Scale, pivot & size'],
+  ['geometry', 'Geometry'],
+  ['uv', 'UVs'],
+  ['materials', 'Materials'],
+  ['textures', 'Textures'],
+  ['collision', 'Collision'],
+  ['skeletal', 'Skeleton & sockets'],
+  ['delivery', 'Delivery'],
+];
+
+const fmt = (n) => Math.round(n).toLocaleString('en-US');
+const m = (n) => (Math.round(n * 100) / 100).toLocaleString('en-US') + ' m';
+const cm = (n) => fmt(n * 100) + ' cm';
+const pct = (n) => (Math.round(n * 1000) / 10) + '%';
+const list = (arr, max = 8) => arr.slice(0, max).join(', ') + (arr.length > max ? ` … (+${arr.length - max} more)` : '');
+const DEFAULT_MAT = /^(Material|Mat|Default|DefaultMaterial|Fbx ?Default ?Material|WorldGridMaterial|lambert\d*|phong\d*|blinn\d*|standardSurface\d*|No Name|None)([._ ]?\d+)?$/i;
+const DEFAULT_OBJ = /^(Cube|Plane|Cylinder|Sphere|Circle|Cone|Torus|Mesh|Object|Untitled|Box|pCube|pPlane|pCylinder|polySurface)([._ ]?\d+)?(_LOD\d)?$/i;
+const MOBILE_LIKE = (p) => p !== 'pc';
+
+// form: { assetName, platform, engine, normalConvention, licence, lightmapRes, paddingPx, brief }
+// req:  requirement choices from the form (see presets.defaultRequirements)
+export function runRules(F, T, images, budget, req, form) {
+  const out = [];
+  const add = (cat, id, title, status, detail = '', fix = '', targets = []) => out.push({ cat, id, title, status, detail, fix, targets });
+  const E = ENGINES[form.engine] || ENGINES.other;
+  const C = budget.cat;
+  const kind = budget.kind;
+  const isChar = kind === 'character';
+  const asset = (form.assetName || '').trim();
+  const lods = F.lods;
+  const lodKeys = Object.keys(lods).map(Number).sort((a, b) => a - b);
+  const L0 = lods[0];
+  const renderL0 = L0 ? L0.meshes : [];
+  const skinned = F.render.filter((x) => x.skinned);
+  const ue = form.engine === 'unreal';
+  const meshPrefix = (skinned.length || isChar) ? E.skelPrefix : E.meshPrefix;
+
+  // ---------------- FILE ----------------
+  if (F.format === 'fbx') {
+    if (E.format === 'glb') add('file', 'F1', 'Format suits the engine', 'warn', 'FBX uploaded; web engines load glTF / GLB.', 'Export GLB (binary glTF) from Blender: File › Export › glTF 2.0, format GLB.');
+    else if (F.meta?.binary) add('file', 'F1', 'FBX is binary', 'pass', `FBX version ${F.meta.version}.`);
+    else add('file', 'F1', 'FBX is binary', 'fail', 'File is ASCII FBX.', 'Export FBX in binary format (the default in Blender, Maya and Max).');
+  } else {
+    add('file', 'F1', 'Format suits the engine', E.format === 'fbx' ? 'warn' : 'pass', E.format === 'fbx' ? `GLB uploaded; ${E.label} projects usually import FBX.` : 'GLB / glTF.', 'Also export a binary FBX for the engine.');
+  }
+
+  const fileBase = F.fileName.replace(/\.[^.]+$/, '');
+  const nameProblems = [];
+  if (/\s/.test(fileBase)) nameProblems.push('contains spaces');
+  if (/(\s\d+|\(\d+\))$/.test(fileBase)) nameProblems.push('ends with a copy number like " 1" or "(1)"');
+  if (/_\.|\.\.|\.\d{3}$|_$/.test(fileBase)) nameProblems.push('has "_." / ".001" / trailing "_"');
+  if (/[^A-Za-z0-9_\-]/.test(fileBase)) nameProblems.push('has characters other than A–Z, 0–9, _ and -');
+  if (req.naming && meshPrefix && !fileBase.startsWith(meshPrefix)) nameProblems.push(`does not start with ${meshPrefix}`);
+  add('file', 'F2', 'File name is clean', nameProblems.length ? 'fail' : 'pass',
+    nameProblems.length ? `"${F.fileName}" ${nameProblems.join('; ')}.` : `"${F.fileName}"`,
+    `Rename like ${req.naming ? meshPrefix : ''}${asset || 'AssetName'}.${F.format === 'fbx' ? 'fbx' : 'glb'} — letters, digits and _ only.`);
+
+  const mb = F.fileSize / 1048576;
+  add('file', 'F3', `File size ≤ ${budget.fileMB} MB`, mb > budget.fileMB ? 'warn' : 'pass', `${mb.toFixed(1)} MB.`, 'Remove unused objects, hidden meshes, unused UV/colour layers and embedded media.');
+
+  if (F.format === 'fbx') {
+    const emb = F.meta?.embeddedMedia || 0;
+    add('file', 'F4', 'No embedded textures', emb ? 'fail' : 'pass',
+      emb ? `${emb} image(s) embedded in the FBX${F.meta.embeddedNames.length ? ': ' + list(F.meta.embeddedNames) : ''}.` : '',
+      'FBX export: turn OFF "Embed Textures" and deliver textures as separate files.');
+    const usf = F.usf;
+    const unitName = usf === 100 ? 'metres' : usf === 1 ? 'centimetres' : 'custom';
+    const want = E.units === 'cm' ? 1 : E.units === 'm' ? 100 : null;
+    add('file', 'F5', `Units${E.units ? ` are ${E.units === 'cm' ? 'centimetres' : 'metres'} (${E.label})` : ''}`, want == null || Math.abs(usf - want) < 1e-6 ? 'pass' : 'warn',
+      `UnitScaleFactor = ${usf} (${unitName}).`,
+      E.units === 'cm' ? 'Blender: Unit Scale 0.01 + Length cm, or export with "Apply Scalings: FBX Units Scale". Maya/Max: system units cm.' : 'Blender: Unit Scale 1.0, metres; export with "Apply Scalings: FBX All" so the import scale is 1.');
+    if (F.meta?.parseError) add('file', 'F6', 'FBX header readable', 'warn', F.meta.parseError, 'Re-export the FBX (2018/2020 binary).');
+  }
+  const lw = F.loaderWarnings.filter((w) => !/Z-UP coordinate system/.test(w));
+  if (lw.length) add('file', 'F8', 'Loader warnings', 'info', list(lw, 5));
+
+  // ---------------- NAMING ----------------
+  const renderNames = F.render.map((x) => x.name);
+  const defaults = renderNames.filter((n) => DEFAULT_OBJ.test(n) || /\.\d{3}/.test(n));
+  add('naming', 'N0', 'No default object names (Cube.001, pCube1…)', defaults.length ? 'fail' : 'pass', list(defaults), 'Give every object a meaningful name.', defaults);
+  if (req.lods > 1) {
+    const noLod = renderNames.filter((n) => !/_LOD\d+$/i.test(n));
+    add('naming', 'N5', 'LOD meshes end with _LOD0, _LOD1…', noLod.length ? 'fail' : 'pass', list(noLod), 'Name LOD meshes <Name>_LOD0, <Name>_LOD1… so the engine builds the LOD group on import.', noLod);
+  }
+  if (req.naming) {
+    const re = new RegExp(`^${meshPrefix || ''}[A-Za-z0-9]+(_[A-Za-z0-9]+)*$`);
+    const bad = renderNames.filter((n) => !re.test(n));
+    add('naming', 'N1', `Mesh names${meshPrefix ? ` start with ${meshPrefix}` : ''} (letters, digits, _)`, bad.length ? 'fail' : 'pass', bad.length ? `${bad.length} wrong: ${list(bad)}` : `${renderNames.length} OK.`, `e.g. ${meshPrefix}${asset || 'Name'}_LOD0. No spaces or dots.`, bad);
+    if (asset) {
+      const off = renderNames.filter((n) => !n.toLowerCase().includes(asset.toLowerCase()));
+      add('naming', 'N2', `Meshes include the asset name "${asset}"`, off.length ? 'warn' : 'pass', list(off), `Use ${meshPrefix}${asset}_… for every part.`, off);
+    }
+  }
+  const matNames = [...new Set(F.render.flatMap((x) => x.materials.map((mm) => mm.name)))];
+  const defMat = matNames.filter((n) => DEFAULT_MAT.test(n) || n === '(unnamed)');
+  const badMat = req.naming && ue ? matNames.filter((n) => !/^MI?_[A-Za-z0-9]+(_[A-Za-z0-9]+)*$/.test(n)) : [];
+  add('naming', 'N3', req.naming && ue ? 'Material names M_<Name> (no defaults)' : 'Materials have real names', defMat.length || badMat.length ? 'fail' : 'pass',
+    [defMat.length ? 'Default names: ' + list(defMat) : '', badMat.length ? 'Wrong format: ' + list(badMat) : ''].filter(Boolean).join('. ') || list(matNames),
+    ue ? 'Name slots by what they are: M_Body, M_Glass, M_Roof.' : 'Name materials by what they are: Body, Glass, Roof.');
+
+  // ---------------- BUDGET & LODS ----------------
+  const need = [...Array(Math.max(1, req.lods)).keys()];
+  const missingLevels = need.filter((i) => !lods[i]);
+  if (req.lods > 1) {
+    add('budget', 'B1', `${req.lods} LOD levels (LOD0…LOD${req.lods - 1})`, missingLevels.length ? 'fail' : 'pass',
+      missingLevels.length ? `Missing: ${missingLevels.map((i) => 'LOD' + i).join(', ')}. Found: ${lodKeys.map((i) => 'LOD' + i).join(', ') || 'none'}.` : `Levels: ${lodKeys.map((i) => 'LOD' + i).join(', ')}.`,
+      'Make lower-detail copies (Decimate or manual) and name them _LOD1, _LOD2…');
+    const groups = {};
+    F.render.forEach((x) => { (groups[x.group] ??= {})[x.lod] = x; });
+    const partsMissing = Object.entries(groups).filter(([, g]) => need.some((i) => !g[i])).map(([k, g]) => `${k} (has ${Object.keys(g).map((i) => 'LOD' + i).join('/')})`);
+    if (lodKeys.length > 1) add('budget', 'B2', 'Every part has every LOD', partsMissing.length ? 'fail' : 'pass', partsMissing.length ? list(partsMissing) : `${Object.keys(groups).length} part(s).`, 'Each mesh part needs its own LOD chain.');
+    if (L0) {
+      const notDown = lodKeys.slice(1).filter((i) => lods[i - 1] && lods[i].tris > lods[i - 1].tris * 0.75).map((i) => `LOD${i} ${fmt(lods[i].tris)} vs LOD${i - 1} ${fmt(lods[i - 1].tris)}`);
+      if (lodKeys.length > 1) add('budget', 'B4', 'Each LOD clearly lighter than the one before (~50%)', notDown.length ? 'warn' : 'pass', notDown.join('; ') || lodKeys.map((i) => `LOD${i} ${fmt(lods[i].tris)}`).join(' · '), 'Aim for about half the triangles per step.');
+      const outline = [];
+      for (const [, set] of Object.entries(groups)) {
+        const base = set[0]; if (!base) continue;
+        for (const i of [1, 2, 3]) {
+          const o = set[i]; if (!o) continue;
+          for (const ax of ['x', 'y', 'z']) {
+            const a = base.size[ax], b = o.size[ax];
+            if (Math.abs(a - b) > Math.max(0.05, a * FIXED.lodOutlineTol)) { outline.push(`${o.name}: ${ax === 'y' ? 'height' : ax.toUpperCase() + ' size'} ${m(b)} vs ${m(a)}`); break; }
+          }
+        }
+      }
+      if (lodKeys.length > 1) add('budget', 'B5', 'LODs keep the silhouette (same bounds)', outline.length ? 'fail' : 'pass', outline.length ? list(outline, 6) : 'All LODs match LOD0 bounds within 5%.', 'Reduce detail inside the silhouette; never drop roofs, corners or overall height.');
+    }
+  }
+  const caps = [budget.lod0, budget.lod1, budget.lod2, budget.lod3];
+  for (const i of lodKeys) {
+    const cap = caps[i]; const L = lods[i];
+    if (!cap) continue;
+    const over = L.tris > cap;
+    add('budget', 'B3_' + i, `LOD${i} within ${fmt(cap)} triangles`, over ? 'fail' : 'pass', `${fmt(L.tris)} triangles.`,
+      over ? `Remove ${fmt(L.tris - cap)} triangles: delete hidden faces, bake small detail into the normal map, simplify flat areas.` : '', L.meshes.map((x) => x.name));
+  }
+
+  // ---------------- SCALE & PIVOT ----------------
+  if (L0) {
+    const bb = L0.bbox;
+    const size = bb.getSize(bb.min.clone());
+    const largest = Math.max(size.x, size.y, size.z);
+    add('scale', 'S0', 'Measured size', 'info', `${cm(size.x)} wide (X) × ${cm(size.z)} deep (Y) × ${cm(size.y)} tall (Z).`);
+    const val = isChar ? size.y : largest;
+    const ok = val >= C.size[0] * 0.9 && val <= C.size[1] * 1.1;
+    add('scale', 'S1', 'Real-world size', ok ? 'pass' : 'fail', ok ? '' : `${isChar ? 'Height' : 'Largest side'} ${m(val)} is outside ${m(C.size[0])}–${m(C.size[1])} for "${C.label}" — wrong units (×100 / ×0.01) or wrong category?`, 'Model at real-world size and apply scale before export.');
+
+    const b = form.brief || {};
+    if (b.length || b.width || b.height) {
+      const horiz = [size.x, size.z].sort((a, c) => c - a);
+      const want = [b.length || 0, b.width || 0].sort((a, c) => c - a);
+      const issues = [];
+      const cmp = (label, got, w) => { if (w > 0 && Math.abs(got - w) / w > FIXED.briefTol) issues.push(`${label} ${m(got)} vs ${m(w)} (${pct((got - w) / w)})`); };
+      cmp('Length', horiz[0], want[0]); cmp('Width', horiz[1], want[1]); cmp('Height', size.y, b.height || 0);
+      add('scale', 'S2', 'Size matches the reference (±10%)', issues.length ? 'fail' : 'pass', issues.join('; ') || 'Within 10%.', 'Check the model against the reference size / drawings.');
+    }
+
+    const piv = req.pivot;
+    if (piv === 'bottomCentre') {
+      const cx = (bb.min.x + bb.max.x) / 2, cz = (bb.min.z + bb.max.z) / 2;
+      const off = [];
+      if (Math.abs(cx) > 0.05 * size.x + 0.02) off.push(`X off by ${cm(cx)}`);
+      if (Math.abs(cz) > 0.05 * size.z + 0.02) off.push(`Y off by ${cm(-cz)}`);
+      if (Math.abs(bb.min.y) > FIXED.groundTolCm / 100) off.push(`bottom at Z ${cm(bb.min.y)}`);
+      add('scale', 'S3', 'Pivot at bottom centre', off.length ? 'fail' : 'pass', off.join('; '), 'Move the model so its base centre is at 0,0,0 (the origin is the pivot in the engine).');
+    } else if (piv === 'corner') {
+      const corners = [[bb.min.x, bb.min.z], [bb.min.x, bb.max.z], [bb.max.x, bb.min.z], [bb.max.x, bb.max.z]];
+      const at = corners.some(([x, z]) => Math.hypot(x, z) <= 0.02) && Math.abs(bb.min.y) <= 0.02;
+      add('scale', 'S3', 'Pivot at a bottom corner', at ? 'pass' : 'fail', at ? '' : 'Origin is not on a bottom corner.', 'Modular pieces: put the origin on a bottom corner so they snap on the grid.');
+      const g = FIXED.gridCm / 100;
+      const offGrid = [['width', size.x], ['depth', size.z]].filter(([, v]) => v > 0.3 && Math.abs(v / g - Math.round(v / g)) * g > 0.01).map(([k, v]) => `${k} ${cm(v)}`);
+      add('scale', 'S4', 'Piece size fits a 50 cm grid', offGrid.length ? 'warn' : 'pass', offGrid.join('; '), 'Make lengths multiples of 50 cm so pieces line up without gaps.');
+    } else if (piv === 'inside') {
+      const inside = bb.clone().expandByScalar(0.01).containsPoint({ x: 0, y: 0, z: 0 });
+      add('scale', 'S3', 'Pivot inside the model', inside ? 'pass' : 'fail', inside ? 'Check it sits where the item is held / hinged.' : 'Origin is outside the model bounds.', 'Put the origin on the grip / hinge / natural rotation point.');
+    }
+    if (kind !== 'character' && kind !== 'weapon' && piv !== 'none') {
+      const below = F.render.filter((x) => x.geo.belowGroundVerts > 0);
+      if (bb.min.y > 0.05) add('scale', 'S5', 'Model sits on the ground (Z = 0)', 'fail', `Lowest point is ${m(bb.min.y)} above Z = 0 (floating).`, 'Move it down so the base is at Z = 0.');
+      else if (below.length && piv === 'bottomCentre') add('scale', 'S5', 'Nothing below the ground', 'warn', below.map((x) => `${x.name}: ${fmt(x.geo.belowGroundVerts)} verts`).join('; '), 'Remove hidden geometry below Z = 0.', below.map((x) => x.name));
+    }
+    if (req.maxPartM) {
+      const tooLong = renderL0.filter((x) => Math.max(x.size.x, x.size.y, x.size.z) > req.maxPartM + 0.01);
+      add('scale', 'S6', `No mesh part longer than ${req.maxPartM} m`, tooLong.length ? 'fail' : 'pass', tooLong.map((x) => `${x.name}: ${m(Math.max(x.size.x, x.size.y, x.size.z))}`).join('; '), `Split big meshes into parts ≤ ${req.maxPartM} m (better culling and lightmaps).`, tooLong.map((x) => x.name));
+    }
+    if (kind === 'weapon') {
+      const okX = size.x >= size.y && size.x >= size.z;
+      add('scale', 'S7', 'Points along +X', okX ? 'pass' : 'warn', okX ? '' : `Longest side runs along ${size.z > size.y ? 'Y' : 'Z'}.`, 'Most engines expect hand-held items to point along +X; rotate and apply rotation.');
+    }
+  }
+  const mirrored = F.render.filter((x) => x.mirrored).map((x) => x.name);
+  const scaled = F.render.filter((x) => ['x', 'y', 'z'].some((k) => Math.abs(Math.abs(x.scale[k]) - 1) > 0.001)).map((x) => `${x.name} (${['x', 'y', 'z'].map((k) => +x.scale[k].toFixed(3)).join(', ')})`);
+  add('scale', 'S8', 'Transforms applied (scale 1, no negative scale)', mirrored.length ? 'fail' : scaled.length ? 'warn' : 'pass',
+    [mirrored.length ? 'Negative scale: ' + list(mirrored) : '', scaled.length ? 'Scale not 1: ' + list(scaled, 4) : ''].filter(Boolean).join('. '),
+    'Blender: Ctrl+A › All Transforms before export; recalculate normals after applying a negative scale.', mirrored);
+
+  // ---------------- GEOMETRY ----------------
+  const geoRule = (id, title, key, status, fix, unit = '') => {
+    const bad = F.render.filter((x) => x.geo[key] > 0);
+    add('geometry', id, title, bad.length ? status : 'pass',
+      bad.length ? bad.map((x) => `${x.name}: ${fmt(x.geo[key])}${unit}`).slice(0, 8).join('; ') + (bad.length > 8 ? ` … (+${bad.length - 8})` : '') : '', fix, bad.map((x) => x.name));
+  };
+  geoRule('G1', 'No non-manifold edges', 'nonManifold', 'fail', 'Blender: Select › All by Trait › Non Manifold (untick Boundaries). Fix edges shared by 3+ faces.', ' edges');
+  geoRule('G2', 'No zero-area faces', 'zeroArea', 'fail', 'Blender: Mesh › Clean Up › Degenerate Dissolve, then Merge by Distance.');
+  geoRule('G3', 'No duplicate / doubled faces', 'duplicate', 'fail', 'Blender: Mesh › Clean Up › Merge by Distance; delete doubled faces.');
+  geoRule('G4', 'Consistent face winding', 'inconsistent', 'fail', 'Select all › Mesh › Normals › Recalculate Outside (Shift+N).', ' edges');
+  geoRule('G5', 'Normals face outwards', 'inward', 'fail', 'Recalculate Outside (Shift+N); check with the Face Orientation overlay (blue = out).', ' inside-out part(s)');
+  geoRule('G6', 'No loose tiny parts', 'tiny', 'warn', 'Blender: Mesh › Clean Up › Delete Loose.', ' tiny piece(s)');
+  geoRule('G8', 'Open edges (holes)', 'boundary', 'warn', 'Fine for flat cards (leaves, glass panes); close holes elsewhere.', ' open edges');
+  add('geometry', 'G9', 'No interior / hidden faces', 'info', 'Cannot be fully auto-checked: look in X-ray for faces nobody will ever see.');
+
+  // ---------------- UV ----------------
+  const noUV0 = F.render.filter((x) => !x.hasUV0).map((x) => x.name);
+  add('uv', 'U1', 'UV0 (textures) on every mesh', noUV0.length ? 'fail' : 'pass', list(noUV0), 'Unwrap UV channel 0.', noUV0);
+  const many = F.render.filter((x) => x.uvChannels > 2).map((x) => `${x.name} (${x.uvChannels})`);
+  add('uv', 'U7', 'Max 2 UV channels', many.length ? 'warn' : 'pass', list(many), 'Delete unused UV maps.');
+  const w0 = F.render.filter((x) => x.uv0);
+  if (w0.length && kind !== 'building' && kind !== 'kit') {
+    const ovl0 = w0.filter((x) => x.uv0.overlapPct > 0.002);
+    add('uv', 'U8', 'UV0 has no overlapping islands', ovl0.length ? 'warn' : 'pass', ovl0.map((x) => `${x.name}: ${pct(x.uv0.overlapPct)}`).join('; '), 'Overlaps are OK only for deliberate mirroring / tiling; otherwise texture painting and baking break.', ovl0.map((x) => x.name));
+  }
+  if (req.texelDensity && L0) {
+    const bcs = T.filter((t) => t.kind === 'BC');
+    const texRes = bcs.length ? Math.max(...bcs.map((t) => t.width || 0)) : budget.texMax;
+    const tot = renderL0.reduce((s, x) => { if (x.texel) { s.uv += x.texel.uvArea; s.cm2 += x.texel.cm2; } return s; }, { uv: 0, cm2: 0 });
+    if (tot.cm2 > 0 && tot.uv > 0) {
+      const d = texRes * Math.sqrt(tot.uv / tot.cm2);
+      const ok = d >= req.texelDensity / 2 && d <= req.texelDensity * 2;
+      add('uv', 'U10', `Texel density ≈ ${req.texelDensity} px/cm`, ok ? 'pass' : 'warn', `${d.toFixed(2)} px/cm with a ${texRes}px texture${bcs.length ? '' : ' (assumed)'}.`, 'Scale UV islands so every asset has about the same pixels per cm.');
+    }
+  }
+  if (req.lighting === 'baked') {
+    const noUV1 = F.render.filter((x) => !x.hasUV1).map((x) => x.name);
+    add('uv', 'U2', 'Lightmap UV (UV1) on every mesh and LOD', noUV1.length ? 'fail' : 'pass', list(noUV1), 'Add a 2nd UV map, Lightmap Pack / Smart UV Project, then Pack Islands with margin.', noUV1);
+    const withUV1 = F.render.filter((x) => x.uv1);
+    const oor = withUV1.filter((x) => x.uv1.outOfRange > 0);
+    add('uv', 'U3', 'Lightmap UV inside 0–1', oor.length ? 'fail' : (withUV1.length ? 'pass' : 'skip'), oor.map((x) => `${x.name}: ${x.uv1.outOfRange} verts outside`).join('; '), 'Pack islands inside 0–1.', oor.map((x) => x.name));
+    const ovl = withUV1.filter((x) => x.uv1.overlapPct > 0.001);
+    add('uv', 'U4', 'Lightmap UV has 0% overlap', ovl.length ? 'fail' : (withUV1.length ? 'pass' : 'skip'), ovl.map((x) => `${x.name}: ${pct(x.uv1.overlapPct)}`).join('; '), 'Every face needs its own lightmap space — no stacked or mirrored islands.', ovl.map((x) => x.name));
+    const pad = withUV1.filter((x) => x.uv1.paddingIslands > 0);
+    add('uv', 'U5', `Lightmap padding ≥ ${form.paddingPx}px @ ${form.lightmapRes}px`, pad.length ? 'fail' : (withUV1.length ? 'pass' : 'skip'), pad.map((x) => `${x.name}: ${x.uv1.paddingIslands} island(s) too close`).join('; '), `Pack Islands with margin ≈ ${(form.paddingPx / form.lightmapRes).toFixed(3)}.`, pad.map((x) => x.name));
+    const usage = withUV1.filter((x) => { const b = x.uv1.bounds; return (b.maxU - b.minU) < 0.9 || (b.maxV - b.minV) < 0.9 || x.uv1.coverage < 0.3; });
+    add('uv', 'U6', 'Lightmap UV fills the 0–1 square', usage.length ? 'warn' : (withUV1.length ? 'pass' : 'skip'), usage.map((x) => `${x.name}: ${pct(x.uv1.coverage)} used`).join('; '), 'Scale islands up to use the space.', usage.map((x) => x.name));
+  }
+
+  // ---------------- MATERIALS ----------------
+  if (L0) {
+    const perMesh = renderL0.filter((x) => x.usedSlots > budget.materials).map((x) => `${x.name}: ${x.usedSlots}`);
+    add('materials', 'MT1', `Max ${budget.materials} material slot(s) per mesh`, perMesh.length ? 'fail' : 'pass', perMesh.join('; ') || `${L0.materials.size} material(s): ${list([...L0.materials])}.`, 'Merge materials with an atlas or trim sheet. Each slot is one extra draw call per LOD.');
+    const draws = renderL0.reduce((s, x) => s + x.usedSlots, 0);
+    add('materials', 'MT2', 'Draw calls (LOD0)', 'info', `${draws} draw call(s) = mesh parts × material slots.`);
+  }
+  const allMats = []; const seen = new Set();
+  for (const x of F.render) for (const mm of x.materials) if (!seen.has(mm.name)) { seen.add(mm.name); allMats.push(mm); }
+  if (MOBILE_LIKE(form.platform)) {
+    const badTrans = allMats.filter((mm) => mm.transparent && !/glass|window|water|fx|vfx|effect/i.test(mm.name)).map((mm) => mm.name);
+    const badMask = allMats.filter((mm) => mm.masked && kind !== 'foliage' && !/leaf|leaves|grass|hair|fence|foliage|plant/i.test(mm.name)).map((mm) => mm.name);
+    add('materials', 'MT4', 'Transparency only where needed', badTrans.length || badMask.length ? 'warn' : 'pass',
+      [badTrans.length ? 'Translucent: ' + list(badTrans) : '', badMask.length ? 'Alpha-cut: ' + list(badMask) : ''].filter(Boolean).join('. '),
+      'Transparent / alpha-cut pixels are expensive on this platform. Use opaque materials except glass, leaves, grass, hair, fences.');
+    const white = allMats.filter((mm) => /glass|window/i.test(mm.name) && !mm.hasMap && mm.lum > 0.85).map((mm) => `${mm.name} (${mm.color})`);
+    if (white.length) add('materials', 'MT3', 'Glass is tinted (not pure white)', 'warn', list(white), 'Tint glass slightly (grey / blue-green); pure white glass looks like plastic.');
+  }
+  if (kind === 'foliage' && allMats.length) {
+    add('materials', 'MT5', 'Opaque trunk/stem separate from alpha-cut leaves', allMats.length >= 2 || budget.category === 'plant' ? 'pass' : 'warn', list(allMats.map((x) => x.name)), 'Use 2 slots: trunk (opaque) and leaves (masked) — cheaper to render.');
+  }
+
+  // ---------------- TEXTURES ----------------
+  const hasMaterials = allMats.length > 0;
+  if (hasMaterials && F.format === 'fbx') {
+    add('textures', 'T1', 'Texture files delivered', T.length ? 'pass' : 'fail', T.length ? `${T.length} texture file(s).` : 'No texture files uploaded.', 'Upload the texture images next to the model (BaseColor, Normal, ORM / Roughness / Metallic…).');
+  }
+  if (T.length) {
+    const unknown = T.filter((t) => !t.kind).map((t) => t.name);
+    if (req.naming && ue) {
+      const bad = T.filter((t) => !t.prefixed || !t.kind).map((t) => t.name);
+      add('textures', 'T2', 'Texture names T_<Name>_<Map>', bad.length ? 'fail' : 'pass', list(bad), 'Rename like T_Name_BC.png, T_Name_N.png, T_Name_ORM.png.');
+    } else if (unknown.length) {
+      add('textures', 'T2', 'Texture map type readable from the name', 'warn', list(unknown), 'End file names with the map type: _BaseColor, _Normal, _Roughness, _Metallic, _AO or _ORM.');
+    }
+    const jpeg = T.filter((t) => /^jpe?g$/.test(t.ext) && t.kind !== 'BC').map((t) => t.name);
+    const jpegBC = T.filter((t) => /^jpe?g$/.test(t.ext) && t.kind === 'BC').map((t) => t.name);
+    const odd = T.filter((t) => !['png', 'tga', 'jpg', 'jpeg', 'webp'].includes(t.ext)).map((t) => t.name);
+    add('textures', 'T4', 'Lossless format for data maps (PNG / TGA)', jpeg.length || odd.length ? 'fail' : jpegBC.length && form.engine !== 'web' ? 'warn' : 'pass',
+      [jpeg.length ? 'JPEG data maps: ' + list(jpeg) : '', odd.length ? 'Unsupported: ' + list(odd) : '', jpegBC.length && form.engine !== 'web' ? 'JPEG colour: ' + list(jpegBC) : ''].filter(Boolean).join('. '),
+      'JPEG artefacts break normal / roughness / ORM maps. Save as 8-bit PNG or TGA.');
+    const notPow2 = T.filter((t) => t.width && !t.pow2).map((t) => `${t.name} (${t.width}×${t.height})`);
+    add('textures', 'T5', 'Power-of-two sizes', notPow2.length ? 'fail' : 'pass', list(notPow2), 'Resize to 256 / 512 / 1024 / 2048 / 4096.');
+    const tooBig = T.filter((t) => Math.max(t.width || 0, t.height || 0) > budget.texMax).map((t) => `${t.name} (${t.width}px)`);
+    add('textures', 'T6', `Texture size ≤ ${budget.texMax}px`, tooBig.length ? 'fail' : 'pass', list(tooBig), `Resize to ${budget.texMax}px or less.`);
+    const rgba = T.filter((t) => t.kind === 'BC' && t.hasAlphaChannel && !(kind === 'foliage' && t.alphaUsed));
+    add('textures', 'T7', 'Base colour has no unneeded alpha', rgba.length ? (rgba.some((t) => !t.alphaUsed) ? 'warn' : 'warn') : 'pass', rgba.map((t) => `${t.name} ${t.alphaUsed ? '(alpha used)' : '(alpha unused)'}`).join('; '), 'Save base colour as RGB unless the alpha is a deliberate cut-out.');
+    const flat = [];
+    for (const t of T) {
+      if (!t.std) continue;
+      const s = t.std, mu = t.mean;
+      if (t.kind === 'ORM') {
+        if (s[0] < 0.01) flat.push({ sev: 'fail', msg: `${t.name}: AO (R) is flat${mu[0] > 0.95 ? ' white' : ''}` });
+        if (s[1] < 0.01) flat.push({ sev: 'fail', msg: `${t.name}: roughness (G) is one value (${mu[1].toFixed(2)})` });
+      } else if ((t.kind === 'AO' || t.kind === 'R') && Math.max(s[0], s[1], s[2]) < 0.01) flat.push({ sev: 'fail', msg: `${t.name}: one flat value` });
+      else if (t.kind === 'BC' && Math.max(s[0], s[1], s[2]) < 0.01) flat.push({ sev: 'warn', msg: `${t.name}: one flat colour` });
+      else if (t.kind === 'N' && Math.max(s[0], s[1]) < 0.004) flat.push({ sev: 'warn', msg: `${t.name}: normal map has no detail` });
+    }
+    add('textures', 'T8', 'No flat / empty maps', flat.some((f) => f.sev === 'fail') ? 'fail' : flat.length ? 'warn' : 'pass', flat.map((f) => f.msg).join('; '), 'Bake real AO and paint roughness variation; if a map is truly constant, drop it and use a value in the material.');
+    const normals = T.filter((t) => t.kind === 'N' && t.mean);
+    const badN = normals.filter((t) => t.mean[2] < 0.6 || Math.abs(t.mean[0] - 0.5) > 0.12 || Math.abs(t.mean[1] - 0.5) > 0.12).map((t) => t.name);
+    if (normals.length) add('textures', 'T9', 'Normal maps are tangent-space', badN.length ? 'fail' : 'pass', badN.length ? `Not bluish/neutral: ${list(badN)}` : '', 'Bake a tangent-space normal map (not object-space, not a height map).');
+    const want = req.normal, stated = form.normalConvention;
+    const lab = { directx: 'DirectX (Y−)', opengl: 'OpenGL (Y+)' };
+    if (normals.length) add('textures', 'T10', want ? `Normal maps are ${lab[want]} for ${E.label}` : 'Normal map convention stated', !stated ? 'fail' : !want || stated === want ? 'pass' : 'warn',
+      stated ? `Stated: ${lab[stated]}.` : 'Not stated.',
+      !stated ? 'Pick the convention in the form.' : `Flip the green channel, or tick "Flip Green Channel" on import.`);
+    if (req.texSet !== 'any') {
+      const sets = {};
+      for (const t of T) if (t.kind) (sets[(t.slotName || '').toLowerCase()] ??= new Set()).add(t.kind);
+      const need = req.texSet === 'orm' ? ['BC', 'N', 'ORM'] : ['BC', 'N', 'R', 'M'];
+      const missing = [];
+      for (const [slot, kinds] of Object.entries(sets)) for (const k of need) if (!kinds.has(k) && !(k === 'R' && kinds.has('ORM')) && !(k === 'M' && kinds.has('ORM'))) missing.push(`${slot || '?'} ${k}`);
+      add('textures', 'T11', `Each texture set has ${need.join(' + ')}`, missing.length ? 'warn' : 'pass', missing.length ? 'Missing: ' + list(missing) : `${Object.keys(sets).length} set(s).`, req.texSet === 'orm' ? 'Pack AO, roughness and metallic into one ORM map (R=AO, G=Rough, B=Metal).' : 'Deliver base colour, normal, roughness and metallic maps.');
+      const extra = T.filter((t) => t.kind === 'H').map((t) => t.name);
+      if (extra.length) add('textures', 'T3', 'No height / displacement maps', 'warn', list(extra), 'Real-time engines rarely use height maps; bake the detail into the normal map.');
+    }
+    if (form.engine === 'unreal') add('textures', 'T13', 'Unreal import settings', 'info', 'Base colour: sRGB on. Normal: Normalmap compression. ORM / roughness / metallic / AO: sRGB off (Masks). Wrong flags make materials look too dark.');
+    if (form.engine === 'unity') add('textures', 'T13', 'Unity import settings', 'info', 'Normal map: Texture Type = Normal map. Data maps (roughness, AO, mask): sRGB off.');
+  }
+  if (F.missingTextures.length) add('textures', 'T12', 'All textures the model points to were uploaded', 'warn', list(F.missingTextures), 'Upload these files too, or relink the materials before export.');
+
+  // ---------------- COLLISION ----------------
+  if (req.collision) {
+    const Cl = F.collision;
+    if (!Cl.length) {
+      add('collision', 'C1', 'Collision meshes present', 'fail', 'No collision meshes found.', ue ? 'Add simple convex hulls named UCX_<MeshName>_01, _02… (no material).' : 'Add simple box / convex meshes named COL_<Name> (or <Name>_col) for the colliders.');
+    } else {
+      add('collision', 'C1', 'Collision meshes present', 'pass', `${Cl.length} hull(s).`);
+      const nonConvex = [], outside = [], heavy = [], noMesh = [];
+      const renderByName = new Map(F.render.map((x) => [x.name.toLowerCase(), x]));
+      for (const h of Cl) {
+        let mesh = null;
+        const mm = h.name.match(/^UCX_(.+)_(\d{2,})$/i);
+        if (mm) {
+          const base = mm[1].toLowerCase();
+          mesh = renderByName.get(base) || renderByName.get(base + '_lod0') || F.render.find((x) => x.group.toLowerCase() === base);
+          if (!mesh) noMesh.push(h.name);
+        } else if (ue) noMesh.push(h.name);
+        if (h.geo.convexError != null && h.geo.convexError > 0.01) nonConvex.push(`${h.name} (${m(h.geo.convexError)} dent)`);
+        const ref = mesh ? mesh.bbox : (L0 ? L0.bbox : null);
+        if (ref && !ref.clone().expandByScalar(0.1).containsBox(h.bbox)) outside.push(h.name);
+        if (h.tris > 64) heavy.push(`${h.name} (${h.tris} tris)`);
+      }
+      if (ue) add('collision', 'C2', 'UCX_<MeshName>_NN names match a mesh', noMesh.length ? 'fail' : 'pass', list(noMesh), 'Name each hull after its render mesh: UCX_SM_Name_01 for SM_Name.', noMesh);
+      add('collision', 'C3', 'Hulls are convex', nonConvex.length ? 'fail' : 'pass', list(nonConvex), 'Use boxes or Convex Hull; split L-shapes into several boxes.');
+      add('collision', 'C5', 'Hulls sit inside the model', outside.length ? 'fail' : 'pass', list(outside), 'Snap hulls to the visible surfaces.', outside);
+      add('collision', 'C6', 'Hulls are simple (≤ 64 tris)', heavy.length ? 'warn' : 'pass', list(heavy), 'Use plain boxes where possible.');
+    }
+  }
+
+  // ---------------- SKELETON & SOCKETS ----------------
+  if (isChar || skinned.length) {
+    const bones = Math.max(F.boneCount, ...skinned.map((x) => x.skinBones), 0);
+    if (!skinned.length) add('skeletal', 'K0', 'Skinned mesh present', 'warn', 'No skinned mesh found.', 'Export the mesh with its armature / skeleton.');
+    if (req.skeleton === 'mannequin') {
+      const names = new Set(F.boneNames);
+      const missing = MANNEQUIN_CORE.filter((b) => !names.has(b));
+      const extraB = F.boneNames.filter((b) => !MANNEQUIN_FAMILY.test(b));
+      add('skeletal', 'K1', 'Uses the UE5 Mannequin skeleton', missing.length ? 'fail' : 'pass', missing.length ? `Missing bones: ${list(missing)}` : `${bones} bones.`, 'Skin to the UE5 Mannequin skeleton; bone names are case-sensitive.');
+      add('skeletal', 'K4', 'No extra bones', extraB.length ? 'warn' : 'pass', list(extraB), 'Remove bones that are not in the Mannequin.');
+    } else {
+      add('skeletal', 'K1', `Bones ≤ ${budget.bones}`, bones > budget.bones ? 'fail' : 'pass', `${bones} bones.`, 'Remove helper / finger / twist bones the platform does not need.');
+    }
+    const manyInf = F.loaderWarnings.some((w) => /more than 4 skinning weights/.test(w)) || skinned.some((x) => x.extraInfluences);
+    add('skeletal', 'K2', `Max ${budget.influences} bone influences per vertex`, manyInf && budget.influences <= 4 ? 'fail' : 'pass', manyInf ? 'Some vertices have more than 4 weights.' : '', 'Blender: Weights › Limit Total (4), then Normalize All.');
+    if (req.naming && E.skelPrefix) {
+      const bad = skinned.filter((x) => !x.name.startsWith(E.skelPrefix)).map((x) => x.name);
+      add('skeletal', 'K3', `Skeletal meshes named ${E.skelPrefix}`, bad.length ? 'warn' : 'pass', list(bad), `Rename ${E.skelPrefix}<Name>.`);
+    }
+  }
+  const sockets = (req.sockets || '').split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
+  if (sockets.length) {
+    const names = F.empties.map((e) => e.name.replace(/^SOCKET_/, ''));
+    const missing = sockets.filter((s) => !names.includes(s));
+    add('skeletal', 'K5', `Sockets / attach points: ${sockets.join(', ')}`, missing.length ? 'fail' : 'pass',
+      missing.length ? `Missing: ${missing.join(', ')}. Found empties: ${list(F.empties.map((e) => e.name), 10) || 'none'}.` : '',
+      'Add empties named SOCKET_<Name> (Unreal) or <Name> at each attach point; names are case-sensitive.');
+  }
+
+  // ---------------- DELIVERY ----------------
+  if (req.screenshots) {
+    const v = images.views;
+    const miss = Object.entries({ front: 'front', back: 'back', top: 'top', threeQuarter: '3/4' }).filter(([k]) => !v[k]).map(([, l]) => l);
+    add('delivery', 'D1', 'Screenshots: front, back, top, 3/4', miss.length ? 'warn' : 'pass', miss.length ? `Missing: ${miss.join(', ')}.` : '', 'Add renders with "front", "back", "top", "3-4" in the file names.');
+  }
+  if (req.licence) add('delivery', 'D3', 'Source / licence stated', form.licence?.trim() ? 'pass' : 'fail', form.licence?.trim() || 'Empty.', 'State where the model / scans / textures come from and their licence.');
+  add('delivery', 'D5', 'Check in the engine', 'info', 'Import into the engine and look at it on the target device: materials, LOD switching and performance can only be judged there.');
+
+  return out;
+}
+
+export function summarize(results) {
+  const c = { fail: 0, warn: 0, pass: 0, info: 0, skip: 0 };
+  results.forEach((r) => c[r.status]++);
+  return { counts: c, verdict: c.fail ? 'fail' : c.warn ? 'warn' : 'pass' };
+}

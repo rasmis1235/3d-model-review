@@ -1,0 +1,145 @@
+// Self-test: builds synthetic assets that follow every rule, checks they pass,
+// then breaks one thing at a time and checks the right rule fails.
+// Run in the browser console on the site:  (await import('./tests/selftest.js')).run()
+import * as THREE from 'three';
+import { collectFacts } from '../js/analyze.js';
+import { runRules, summarize } from '../js/rules.js';
+import { buildBudget, FIXED } from '../js/presets.js';
+import { analyzeTexture, classifyImages } from '../js/textures.js';
+
+// Box asset with a clean non-overlapping UV layout (3x2 grid of faces).
+function box(name, seg, dims, uvMode) {
+  const g = new THREE.BoxGeometry(...dims, ...seg);
+  g.translate(0, dims[1] / 2, 0);
+  const uv = g.attributes.uv, lay = uv.clone();
+  for (let face = 0; face < 6; face++) {
+    const idx = new Set();
+    for (let i = g.groups[face].start; i < g.groups[face].start + g.groups[face].count; i++) idx.add(g.index.getX(i));
+    const col = face % 3, row = Math.floor(face / 3);
+    for (const i of idx) lay.setXY(i, col / 3 + 0.0167 + uv.getX(i) * 0.3, row / 2 + 0.025 + uv.getY(i) * 0.45);
+  }
+  if (uvMode.uv0Unique) g.setAttribute('uv', lay.clone());
+  if (uvMode.uv1) g.setAttribute('uv1', lay);
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ name: uvMode.mat, color: 0x999999 }));
+  mesh.name = name;
+  return mesh;
+}
+
+function scene(o) {
+  const s = new THREE.Group();
+  const uvMode = { uv0Unique: o.uv0Unique, uv1: o.uv1, mat: o.mat };
+  s.add(box(o.prefix + '_LOD0', [10, 4, 5], o.dims, uvMode));            // 440 tris
+  s.add(box(o.prefix + '_LOD1', [7, 3, 3], o.dims, uvMode));             // 204 tris
+  if (!o.dropLod2) s.add(box(o.prefix + '_LOD2', [4, 2, 2], o.dims, uvMode)); // 80 tris
+  if (o.overlapUV1) s.children[0].geometry.setAttribute('uv1', new THREE.BoxGeometry(...o.dims, 10, 4, 5).attributes.uv.clone());
+  if (o.offPivot) s.children.forEach((c) => c.geometry.translate(o.dims[0] * 0.4, 0, 0));
+  if (o.defaultName) s.children[0].name = 'Cube.001';
+  if (!o.noCollision) {
+    const hb = new THREE.BoxGeometry(...o.dims).translate(o.offPivot ? o.dims[0] * 0.4 : 0, o.dims[1] / 2, 0);
+    const hull = new THREE.Mesh(hb, new THREE.MeshBasicMaterial());
+    hull.name = o.collisionName;
+    s.add(hull);
+  }
+  s.updateMatrixWorld(true);
+  return s;
+}
+
+// --- minimal PNG encoder (RGB or RGBA) ---
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc(bytes) { let c = 0xffffffff; for (const b of bytes) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function chunk(type, data) {
+  const out = new Uint8Array(12 + data.length), dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length); for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8); dv.setUint32(8 + data.length, crc(out.subarray(4, 8 + data.length)));
+  return out;
+}
+async function png(w, h, pixel, alpha = false) {
+  const ch = alpha ? 4 : 3;
+  const raw = new Uint8Array((w * ch + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const p = pixel(x, y); for (let k = 0; k < ch; k++) raw[y * (w * ch + 1) + 1 + x * ch + k] = p[k] ?? 255; }
+  const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+  const ihdr = new Uint8Array(13); const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w); dv.setUint32(4, h); ihdr[8] = 8; ihdr[9] = alpha ? 6 : 2;
+  return new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', z), chunk('IEND', new Uint8Array())], { type: 'image/png' });
+}
+const noise = (x, y, s = 0) => (Math.sin(x * 12.9898 + y * 78.233 + s) * 43758.5453) % 1;
+const S = 256;
+const mapsPx = {
+  BC: (x, y) => [120 + 60 * Math.abs(noise(x, y)), 110, 100],
+  N: (x, y) => [128 + 20 * noise(x, y, 1), 128 + 20 * noise(x, y, 2), 250],
+  ORM: (flatAO) => (x, y) => [flatAO ? 255 : 200 + 50 * Math.abs(noise(x, y, 3)), 150 + 60 * Math.abs(noise(x, y, 4)), 0],
+  R: (x, y) => { const v = 150 + 60 * Math.abs(noise(x, y, 4)); return [v, v, v]; },
+  M: () => [0, 0, 0],
+};
+
+async function textures(set, o) {
+  const files = [];
+  const bc = await png(S, S, mapsPx.BC, !!o.rgbaBC);
+  const n = await png(S, S, mapsPx.N);
+  if (set === 'orm') {
+    files.push(new File([bc], 'T_Test_Exterior_BC.png'), new File([n], o.jpegNormal ? 'T_Test_Exterior_N.jpg' : 'T_Test_Exterior_N.png'), new File([await png(S, S, mapsPx.ORM(o.flatAO))], 'T_Test_Exterior_ORM.png'));
+  } else {
+    files.push(new File([bc], 'Test_BaseColor.png'), new File([n], 'Test_Normal.png'), new File([await png(S, S, mapsPx.R)], 'Test_Roughness.png'), new File([await png(S, S, mapsPx.M)], 'Test_Metallic.png'));
+  }
+  return files;
+}
+
+const SETUPS = {
+  // Unreal, building, baked lighting, cm
+  unreal: {
+    engine: 'unreal', category: 'buildingSmall', usf: 1, texSet: 'orm', normal: 'directx', lighting: 'baked',
+    scene: { prefix: 'SM_Test', dims: [2000, 800, 1000], uv1: true, uv0Unique: false, mat: 'M_Test_Exterior', collisionName: 'UCX_SM_Test_01' },
+    file: 'SM_Test.fbx', naming: true,
+  },
+  // Unity, medium prop, dynamic lighting, metres
+  unity: {
+    engine: 'unity', category: 'propMedium', usf: 100, texSet: 'separate', normal: 'opengl', lighting: 'dynamic',
+    scene: { prefix: 'Test', dims: [2, 1, 1], uv1: false, uv0Unique: true, mat: 'Test_Wood', collisionName: 'COL_Test' },
+    file: 'Test.fbx', naming: false,
+  },
+};
+
+async function review(setupKey, change = {}) {
+  const su = SETUPS[setupKey];
+  const s = scene({ ...su.scene, ...change });
+  const loaded = { scene: s, format: 'fbx', warnings: [], requested: [], missing: [], meta: { binary: true, version: 7400, unitScaleFactor: su.usf, upAxis: 1, models: [], materials: [], textures: [], embeddedMedia: 0, embeddedNames: [], parseError: null } };
+  const fileName = change.fileName || su.file;
+  const facts = collectFacts(loaded, { fileName, fileSize: 50000, lightmapRes: 256, paddingPx: FIXED.uvPaddingPx, uv0Overlap: true });
+  const files = await textures(su.texSet, change);
+  const images = classifyImages(files);
+  const tex = await Promise.all(images.textures.map(analyzeTexture));
+  const budget = buildBudget(su.category, 'mobile');
+  const req = { lods: 3, lighting: su.lighting, pivot: 'bottomCentre', texSet: su.texSet, normal: su.normal, collision: true, naming: su.naming, screenshots: false, licence: false, maxPartM: 0, texelDensity: 0, sockets: '', skeleton: 'any' };
+  const form = { assetName: 'Test', platform: 'mobile', engine: su.engine, normalConvention: su.normal, lightmapRes: 256, paddingPx: 2, brief: {} };
+  const results = runRules(facts, tex, images, budget, req, form);
+  return { results, summary: summarize(results) };
+}
+
+export async function run() {
+  const report = [];
+  const expect = (label, ok, extra = '') => report.push(`${ok ? 'PASS' : 'FAIL'}  ${label}${extra ? '  — ' + extra : ''}`);
+  const bad = (r) => r.results.filter((x) => x.status === 'fail' || x.status === 'warn').map((x) => `${x.id}:${x.status}:${x.detail}`);
+  const is = (r, id, st = 'fail') => r.results.some((x) => x.id === id && x.status === st);
+
+  for (const key of Object.keys(SETUPS)) {
+    const good = await review(key);
+    expect(`${key}: clean asset → all rules passed`, good.summary.verdict === 'pass', bad(good).join(' | '));
+  }
+  const cases = [
+    ['unreal', 'missing LOD2 → B1', { dropLod2: true }, 'B1'],
+    ['unreal', 'overlapping lightmap UV → U4', { overlapUV1: true }, 'U4'],
+    ['unreal', 'no collision → C1', { noCollision: true }, 'C1'],
+    ['unreal', 'flat white AO → T8', { flatAO: true }, 'T8'],
+    ['unreal', 'RGBA base colour → T7 warn', { rgbaBC: true }, 'T7', 'warn'],
+    ['unreal', 'JPEG normal map → T4', { jpegNormal: true }, 'T4'],
+    ['unreal', '"Wooden Crate 1.fbx" → F2', { fileName: 'Wooden Crate 1.fbx' }, 'F2'],
+    ['unity', 'pivot not at bottom centre → S3', { offPivot: true }, 'S3'],
+    ['unity', 'default object name → N0', { defaultName: true }, 'N0'],
+    ['unity', 'missing LOD2 → B1', { dropLod2: true }, 'B1'],
+  ];
+  for (const [key, label, change, id, st] of cases) {
+    const r = await review(key, change);
+    expect(`${key}: ${label}`, is(r, id, st), is(r, id, st) ? '' : bad(r).join(' | '));
+  }
+  return report;
+}
