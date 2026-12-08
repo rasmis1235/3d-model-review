@@ -113,6 +113,7 @@ function collect(top, meta) {
       const val = P.props[P.props.length - 1];
       if (key === 'UnitScaleFactor') meta.unitScaleFactor = val;
       if (key === 'UpAxis') meta.upAxis = val;
+      if (/^(UpAxis|UpAxisSign|FrontAxis|FrontAxisSign|CoordAxis|CoordAxisSign|OriginalUpAxis|OriginalUpAxisSign)$/.test(key)) (meta.axes ??= {})[key] = val;
     }
   }
   const objects = top.find((n) => n.name === 'Objects');

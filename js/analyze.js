@@ -21,7 +21,7 @@ export function collectFacts(loaded, { fileName, fileSize, lightmapRes, paddingP
     if (o.isBone) { bones.add(rawNames.get(o.name) ?? o.name); return; }
     if (o.isMesh) {
       meshes.push(describeMesh(o, name, mpu, lightmapRes, paddingPx, uv0Overlap));
-    } else if (o !== scene && !o.isLight && !o.isCamera) {
+    } else if (o !== scene && !o.isLight && !o.isCamera && name) { // unnamed = the loader's own group
       const ws = new THREE.Vector3(); o.getWorldScale(ws);
       const rs = new THREE.Vector3(); scene.getWorldScale(rs);
       empties.push({ name, position: worldPos(o, mpu), scale: ws.x / rs.x, obj: o });
@@ -110,7 +110,9 @@ function describeMesh(o, name, mpu, lightmapRes, paddingPx, uv0Overlap) {
   const ws = new THREE.Vector3(); o.getWorldScale(ws);
   const root = rootOf(o); const rs = new THREE.Vector3(); root.getWorldScale(rs);
   desc.scale = { x: ws.x / rs.x, y: ws.y / rs.y, z: ws.z / rs.z };
-  desc.mirrored = o.matrixWorld.determinant() < 0;
+  // a left-handed file axis system flips every mesh: only count flips of the object itself
+  let axisFlip = false; for (let p = o.parent; p; p = p.parent) if (p.userData?.axisMirrored) axisFlip = true;
+  desc.mirrored = (o.matrixWorld.determinant() < 0) !== axisFlip;
   desc.world = world;
   return desc;
 }

@@ -6,6 +6,7 @@ import { collectFacts } from '../js/analyze.js';
 import { runRules, summarize } from '../js/rules.js';
 import { buildBudget, FIXED, typesForSize } from '../js/presets.js';
 import { analyzeTexture, classifyImages } from '../js/textures.js';
+import { axisMatrix } from '../js/loader.js';
 
 // Box asset with a clean non-overlapping UV layout (3x2 grid of faces).
 function box(name, seg, dims, uvMode) {
@@ -183,6 +184,12 @@ export async function run() {
     const ok = is(r, id, st) && (!re || r.results.some((x) => x.id === id && re.test(x.detail)));
     expect(`${key}: ${label}`, ok, ok ? '' : bad(r).join(' | '));
   }
+  // FBX axis systems: file vector → three.js (X right, Y up, Z front; site Y = −Z)
+  const map = (axes, v) => new THREE.Vector3(...v).applyMatrix4(axisMatrix({ axes })).toArray().map((x) => Math.round(x));
+  const same = (a, b) => a.every((x, i) => x === b[i]);
+  expect('axes: Y-up file is unchanged', same(map({ UpAxis: 1, UpAxisSign: 1, FrontAxis: 2, FrontAxisSign: 1, CoordAxis: 0, CoordAxisSign: 1 }, [1, 2, 3]), [1, 2, 3]));
+  expect('axes: Z-up, -Y front → file Z is up', same(map({ UpAxis: 2, UpAxisSign: 1, FrontAxis: 1, FrontAxisSign: -1, CoordAxis: 0, CoordAxisSign: 1 }, [1, 2, 3]), [1, 3, -2]));
+  expect('axes: Z-up, -X front, -Y right → file X/Y swap', same(map({ UpAxis: 2, UpAxisSign: 1, FrontAxis: 0, FrontAxisSign: -1, CoordAxis: 1, CoordAxisSign: -1 }, [1, 2, 3]), [-2, 3, -1]));
   const fits = typesForSize(146.5);
   expect('146.5 m model → suggests a building type', fits.length > 0 && fits.every((k) => k.startsWith('building')), fits.join(', '));
   return report;

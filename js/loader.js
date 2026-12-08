@@ -6,20 +6,44 @@ import { readFbxMeta, baseName } from './fbxmeta.js';
 
 const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
+// FBX file axes → three.js axes (X right, Y up, Z front), from GlobalSettings
+// UpAxis / FrontAxis / CoordAxis and their signs, the way Unreal and Blender read them.
+// FBXLoader only handles UpAxis = Z, so files exported with another front / right axis
+// came out rotated.
+export function axisMatrix(meta) {
+  const a = meta?.axes;
+  const unit = (axis, sign) => { const v = [0, 0, 0]; v[axis] = sign < 0 ? -1 : 1; return v; };
+  let right, up, front;
+  if (a && a.UpAxis != null && a.FrontAxis != null && a.CoordAxis != null && new Set([a.UpAxis, a.FrontAxis, a.CoordAxis]).size === 3) {
+    right = unit(a.CoordAxis, a.CoordAxisSign); up = unit(a.UpAxis, a.UpAxisSign); front = unit(a.FrontAxis, a.FrontAxisSign);
+  } else if (meta?.upAxis === 2) {
+    right = [1, 0, 0]; up = [0, 0, 1]; front = [0, -1, 0]; // FBXLoader's Z-up assumption
+  } else {
+    right = [1, 0, 0]; up = [0, 1, 0]; front = [0, 0, 1];
+  }
+  // rows: three X = right · v, three Y = up · v, three Z = front · v
+  return new THREE.Matrix4().set(...right, 0, ...up, 0, ...front, 0, 0, 0, 0, 1);
+}
+
 // FBXLoader returns a lone top-level empty (e.g. an anchor / locator) AS the scene
-// root and overwrites its rotation with the Z-up fix. Put it back under a wrapper
-// so the empty is visible to the checks and keeps its own rotation.
-function keepRootNode(root) {
-  const td = root.userData.transformData;
-  if (!root.userData.originalName || !td) return root;
+// root and overwrites its rotation with its Z-up fix. Undo that, put the root under
+// a wrapper that carries the full file-axis conversion, so the empty stays visible
+// to the checks with its own rotation.
+function fixRoot(root, meta) {
   const wrapper = new THREE.Group();
-  const r = (td.rotation || [0, 0, 0]).map(THREE.MathUtils.degToRad);
-  const own = new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0], r[1], r[2], td.eulerOrder || 'ZYX'));
-  // Z-up files: the loader replaced the node's rotation with the axis fix; move the fix to the wrapper
-  if (Math.abs(root.quaternion.dot(own)) < 0.9999) wrapper.quaternion.copy(root.quaternion);
   wrapper.userData.unitScaleFactor = root.userData.unitScaleFactor;
   wrapper.animations = root.animations;
-  root.quaternion.copy(own);
+  const td = root.userData.transformData;
+  if (root.userData.originalName && td) {
+    const r = (td.rotation || [0, 0, 0]).map(THREE.MathUtils.degToRad);
+    root.rotation.set(r[0], r[1], r[2], td.eulerOrder || 'ZYX');
+  } else {
+    root.rotation.set(0, 0, 0); // the loader's own group: only ever held the axis fix
+  }
+  const M = axisMatrix(meta);
+  wrapper.matrixAutoUpdate = false;
+  wrapper.matrix.copy(M);
+  wrapper.userData.axisMirrored = M.determinant() < 0;
   wrapper.add(root);
   return wrapper;
 }
@@ -62,7 +86,7 @@ export async function loadModel(modelFile, otherFiles) {
     if (ext === 'fbx') {
       format = 'fbx';
       meta = readFbxMeta(buffer);
-      scene = keepRootNode(new FBXLoader(manager).parse(buffer, ''));
+      scene = fixRoot(new FBXLoader(manager).parse(buffer, ''), meta);
     } else if (ext === 'glb' || ext === 'gltf') {
       format = 'glb';
       const gltf = await new GLTFLoader(manager).parseAsync(ext === 'gltf' ? new TextDecoder().decode(buffer) : buffer, '');
