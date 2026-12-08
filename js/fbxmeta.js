@@ -117,9 +117,20 @@ function collect(top, meta) {
   }
   const objects = top.find((n) => n.name === 'Objects');
   if (!objects) return;
+  const byId = new Map();
   for (const o of objects.children) {
     if (o.name === 'Model') {
-      meta.models.push({ name: cleanName(o.props[1]), type: o.props[2] });
+      const model = { id: o.props[0], name: cleanName(o.props[1]), type: o.props[2], t: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1], parent: null };
+      const mp = o.children.find((c) => c.name === 'Properties70');
+      for (const P of mp?.children || []) {
+        const v = P.props.slice(4).map(Number);
+        if (P.props[0] === 'Lcl Translation') model.t = v;
+        else if (P.props[0] === 'Lcl Rotation') model.r = v;
+        else if (P.props[0] === 'Lcl Scaling') model.s = v;
+        else if (P.props[0] === 'PreRotation') model.pre = v;
+      }
+      byId.set(model.id, model);
+      meta.models.push(model);
     } else if (o.name === 'Material') {
       meta.materials.push(cleanName(o.props[1]));
     } else if (o.name === 'Texture') {
@@ -136,6 +147,13 @@ function collect(top, meta) {
     }
   }
   meta.textures = [...new Set(meta.textures.filter(Boolean))];
+  // parent links between models (Connections: C "OO", child, parent)
+  const conns = top.find((n) => n.name === 'Connections');
+  for (const c of conns?.children || []) {
+    if (c.props[0] !== 'OO') continue;
+    const child = byId.get(c.props[1]), parent = byId.get(c.props[2]);
+    if (child && parent) child.parent = parent.name;
+  }
 }
 
 function readAscii(text) {

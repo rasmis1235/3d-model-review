@@ -104,6 +104,13 @@
             <label>Reference height (m) <input name="briefHeight" type="number" min="0" step="0.01"></label>
           </div>
           <div class="row three">
+            <label>Size tolerance (%) <input name="briefTol" type="number" min="0.5" max="50" step="0.5" placeholder="10"></label>
+            <label>Long side along
+              <select name="longAxis"><option value="">Don't check</option><option value="X">X</option><option value="Y">Y</option></select>
+            </label>
+            <span></span>
+          </div>
+          <div class="row three">
             <label>Max part length (m) <input name="maxPartM" type="number" min="0" step="1" placeholder="off"></label>
             <label>Texel density (px/cm) <input name="texelDensity" type="number" min="0" step="0.01" placeholder="off"></label>
             <label>Skeleton

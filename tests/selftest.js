@@ -42,6 +42,14 @@ function scene(o) {
     hull.name = o.collisionName;
     s.add(hull);
   }
+  if (o.openHull) { const h = s.children.find((c) => /^(UCX|COL)_/.test(c.name)); const g = h.geometry; g.setIndex([...g.index.array].slice(0, g.index.count - 6)); }
+  if (o.anchor) {
+    // everything parented to an empty, like an ANCHOR_FRONT locator
+    const a = new THREE.Group(); a.name = 'ANCHOR_FRONT';
+    a.scale.setScalar(o.anchorScale || 1);
+    [...s.children].forEach((c) => a.add(c));
+    s.add(a);
+  }
   s.updateMatrixWorld(true);
   return s;
 }
@@ -68,6 +76,8 @@ const noise = (x, y, s = 0) => (Math.sin(x * 12.9898 + y * 78.233 + s) * 43758.5
 const S = 256;
 const mapsPx = {
   BC: (x, y) => [120 + 60 * Math.abs(noise(x, y)), 110, 100],
+  grey: (x, y) => { const v = 60 + 150 * Math.abs(noise(x, y, 7)); return [v, v, v]; },
+  flatN: () => [128, 128, 255],
   N: (x, y) => [128 + 20 * noise(x, y, 1), 128 + 20 * noise(x, y, 2), 250],
   ORM: (flatAO) => (x, y) => [flatAO ? 255 : 200 + 50 * Math.abs(noise(x, y, 3)), 150 + 60 * Math.abs(noise(x, y, 4)), 0],
   R: (x, y) => { const v = 150 + 60 * Math.abs(noise(x, y, 4)); return [v, v, v]; },
@@ -77,9 +87,10 @@ const mapsPx = {
 async function textures(set, o) {
   const files = [];
   const bc = await png(S, S, mapsPx.BC, !!o.rgbaBC);
-  const n = await png(S, S, mapsPx.N);
+  const n = await png(S, S, o.flatN ? mapsPx.flatN : mapsPx.N);
   if (set === 'orm') {
-    files.push(new File([bc], 'T_Test_Exterior_BC.png'), new File([n], o.jpegNormal ? 'T_Test_Exterior_N.jpg' : 'T_Test_Exterior_N.png'), new File([await png(S, S, mapsPx.ORM(o.flatAO))], 'T_Test_Exterior_ORM.png'));
+    const slot = (i) => (o.numbered ? `Test_${i}` : 'Test_Exterior');
+    files.push(new File([bc], `T_${slot(1)}_BC.png`), new File([n], o.jpegNormal ? `T_${slot(2)}_N.jpg` : `T_${slot(2)}_N.png`), new File([await png(S, S, o.ormGrey ? mapsPx.grey : mapsPx.ORM(o.flatAO))], `T_${slot(3)}_ORM.png`));
   } else {
     files.push(new File([bc], 'Test_BaseColor.png'), new File([n], 'Test_Normal.png'), new File([await png(S, S, mapsPx.R)], 'Test_Roughness.png'), new File([await png(S, S, mapsPx.M)], 'Test_Metallic.png'));
   }
@@ -104,7 +115,14 @@ const SETUPS = {
 async function review(setupKey, change = {}) {
   const su = SETUPS[setupKey];
   const s = scene({ ...su.scene, ...change });
-  const loaded = { scene: s, format: 'fbx', warnings: [], requested: [], missing: [], meta: { binary: true, version: 7400, unitScaleFactor: su.usf, upAxis: 1, models: [], materials: [], textures: [], embeddedMedia: 0, embeddedNames: [], parseError: null } };
+  const usf = change.usf || su.usf;
+  const models = [];
+  if (change.anchor) {
+    const sc = change.anchorScale || 1;
+    models.push({ name: 'ANCHOR_FRONT', type: 'Null', parent: null, s: [sc, sc, sc] });
+    s.children[0].children.forEach((c) => models.push({ name: c.name, type: 'Mesh', parent: 'ANCHOR_FRONT', s: [1, 1, 1] }));
+  }
+  const loaded = { scene: s, format: 'fbx', warnings: [], requested: [], missing: [], meta: { binary: true, version: 7400, unitScaleFactor: usf, upAxis: 1, models, materials: [], textures: [], embeddedMedia: 0, embeddedNames: [], parseError: null } };
   const fileName = change.fileName || su.file;
   const facts = collectFacts(loaded, { fileName, fileSize: 50000, lightmapRes: 256, paddingPx: FIXED.uvPaddingPx, uv0Overlap: true });
   const files = await textures(su.texSet, change);
@@ -112,7 +130,7 @@ async function review(setupKey, change = {}) {
   const tex = await Promise.all(images.textures.map(analyzeTexture));
   const budget = buildBudget(su.category, 'mobile');
   const req = { lods: 3, lighting: su.lighting, pivot: 'bottomCentre', texSet: su.texSet, normal: su.normal, collision: true, naming: su.naming, screenshots: false, licence: false, maxPartM: su.maxPartM || 0, texelDensity: 0, sockets: '', skeleton: 'any', exteriorOnly: !!su.exteriorOnly, pivotEmpty: '', ...(change.req || {}) };
-  const form = { assetName: 'Test', platform: change.platform || 'mobile', engine: su.engine, normalConvention: su.normal, lightmapRes: 256, paddingPx: 2, brief: {} };
+  const form = { assetName: 'Test', platform: change.platform || 'mobile', engine: su.engine, normalConvention: su.normal, lightmapRes: 256, paddingPx: 2, brief: change.brief || {} };
   const results = runRules(facts, tex, images, budget, req, form);
   return { results, summary: summarize(results) };
 }
@@ -143,15 +161,27 @@ export async function run() {
     ['unreal', 'Lumen/Nanite on mobile → B0 warn', { req: { lighting: 'lumen' } }, 'B0', 'warn'],
     ['unreal', 'exterior only + interior part → G10 warn', { rename0: 'SM_Test_Interior_LOD0' }, 'G10', 'warn'],
     ['unreal', 'pivot empty missing → S3', { req: { pivot: 'empty', pivotEmpty: 'PIVOT_Front' } }, 'S3'],
+    ['unreal', 'anchor empty found → S3 pass', { anchor: true, req: { pivot: 'empty', pivotEmpty: 'ANCHOR_FRONT' } }, 'S3', 'pass'],
+    ['unreal', 'anchor scale 0.01 → S9 fail', { anchor: true, anchorScale: 0.01 }, 'S9'],
+    ['unreal', 'anchor scale 0.01 → S1 names the anchor', { anchor: true, anchorScale: 0.01 }, 'S1', 'fail', /ANCHOR_FRONT/],
+    ['unreal', 'ORM with R = G = B → T15', { ormGrey: true }, 'T15'],
+    ['unreal', 'flat normal map → T8 fail', { flatN: true }, 'T8'],
+    ['unreal', 'open collision hull → C8', { openHull: true }, 'C8'],
+    ['unreal', 'numbered maps _1/_2/_3 = one set → T11 pass', { numbered: true }, 'T11', 'pass'],
+    ['unreal', 'metres in Unreal → F5 info', { usf: 100 }, 'F5', 'info'],
+    ['unity', 'reference 2.1 m at ±3% → S2', { brief: { length: 2.1, width: 1, height: 1, tol: 3 } }, 'S2'],
+    ['unity', 'reference 2.1 m at ±10% → S2 pass', { brief: { length: 2.1, width: 1, height: 1, tol: 10 } }, 'S2', 'pass'],
+    ['unity', 'long side on X when Y wanted → S10', { brief: { longAxis: 'Y' } }, 'S10'],
     ['unity', 'front edge pivot → S3 pass', { frontPivot: true, req: { pivot: 'frontEdge' } }, 'S3', 'pass'],
     ['unity', 'centre pivot when front edge wanted → S3', { req: { pivot: 'frontEdge' } }, 'S3'],
     ['unity', 'pivot not at bottom centre → S3', { offPivot: true }, 'S3'],
     ['unity', 'default object name → N0', { defaultName: true }, 'N0'],
     ['unity', 'missing LOD2 → B1', { dropLod2: true }, 'B1'],
   ];
-  for (const [key, label, change, id, st] of cases) {
+  for (const [key, label, change, id, st, re] of cases) {
     const r = await review(key, change);
-    expect(`${key}: ${label}`, is(r, id, st), is(r, id, st) ? '' : bad(r).join(' | '));
+    const ok = is(r, id, st) && (!re || r.results.some((x) => x.id === id && re.test(x.detail)));
+    expect(`${key}: ${label}`, ok, ok ? '' : bad(r).join(' | '));
   }
   const fits = typesForSize(146.5);
   expect('146.5 m model → suggests a building type', fits.length > 0 && fits.every((k) => k.startsWith('building')), fits.join(', '));

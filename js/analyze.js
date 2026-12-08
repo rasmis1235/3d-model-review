@@ -22,7 +22,9 @@ export function collectFacts(loaded, { fileName, fileSize, lightmapRes, paddingP
     if (o.isMesh) {
       meshes.push(describeMesh(o, name, mpu, lightmapRes, paddingPx, uv0Overlap));
     } else if (o !== scene && !o.isLight && !o.isCamera) {
-      empties.push({ name, position: worldPos(o, mpu), obj: o });
+      const ws = new THREE.Vector3(); o.getWorldScale(ws);
+      const rs = new THREE.Vector3(); scene.getWorldScale(rs);
+      empties.push({ name, position: worldPos(o, mpu), scale: ws.x / rs.x, obj: o });
     }
   });
 

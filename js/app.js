@@ -118,7 +118,7 @@ form.addEventListener('submit', async (e) => {
     const opts = {
       assetName: fd.assetName, platform: fd.platform, engine: fd.engine, normalConvention: fd.normalConvention, licence: fd.licence,
       lightmapRes: +fd.lightmapRes || FIXED.lightmapRes, paddingPx: FIXED.uvPaddingPx,
-      brief: { length: +fd.briefLength || 0, width: +fd.briefWidth || 0, height: +fd.briefHeight || 0 },
+      brief: { length: +fd.briefLength || 0, width: +fd.briefWidth || 0, height: +fd.briefHeight || 0, tol: +fd.briefTol || 0, longAxis: fd.longAxis || '' },
     };
 
     status('Loading model…');

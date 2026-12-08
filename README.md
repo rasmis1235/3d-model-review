@@ -28,12 +28,12 @@ server and no cost.
 | File | format for the engine, binary FBX, no embedded textures, units, clean file name (warning only when the mesh names are fine), file size |
 | Naming | no default names (Cube.001, pCube1, Material.001), _LOD# suffixes, optional engine prefixes (SM_, SK_, M_, T_, UCX_) |
 | Budget / LODs | triangles per LOD, LOD count, every part has every LOD, LOD1 ≈ 50 % and LOD2 ≈ 20 % of LOD0, same bounds and height within 2 % (relaxed for Nanite) |
-| Scale / pivot | real-world size for the type, reference size ±10 %, pivot (bottom centre / corner / inside / front edge centre / named empty), on the ground, transforms applied, max part length (30 m default for buildings) |
-| Geometry | non-manifold edges, zero-area and doubled faces, flipped winding, inside-out parts, loose bits, open edges, interior parts when exterior only |
+| Scale / pivot | real-world size for the type (names a parent / empty whose scale shrinks the model), reference size with your tolerance (default ±10 %), long side along X or Y, pivot (bottom centre / corner / inside / front edge centre / named empty), on the ground, transforms applied, parents / empties at scale 1, max part length (30 m default for buildings); tolerances follow the intended scale |
+| Geometry | non-manifold edges (with Blender's count that includes open edges), zero-area and doubled faces, flipped winding, inside-out parts, loose bits, open edges, interior parts when exterior only |
 | UV | UV0 present, ≤ 2 channels, UV0 overlaps (info), texel density; lightmap UV1 on every mesh and LOD, inside 0–1, 0 % overlap, padding at the lightmap resolution, ≥ 60 % used (static / stationary lighting) |
 | Materials | material count for the whole asset, draw calls, transparency only where needed on mobile/VR/web |
-| Textures | map type in the name, power of two, max size, PNG/TGA for data maps, unneeded alpha, flat maps, white glass, tangent-space normals + convention, complete texture sets |
-| Collision | present, convex, simple, inside the model, no hull longer than the max part length, UCX_ names match (Unreal) |
+| Textures | map type in the name, power of two, max size, PNG/TGA for data maps, unneeded alpha, flat or empty maps (an empty normal map fails), ORM really packed (R/G/B not the same image), unused alpha on any map, white glass, tangent-space normals + convention, complete texture sets (numbered maps grouped) |
+| Collision | present, closed (no open edges), convex, simple, inside the model, no hull longer than the max part length, UCX_ names match (Unreal) |
 | Skeleton | bone count or UE5 Mannequin bones, influences per vertex, required sockets |
 
 Suggested budgets live in `js/presets.js`.
@@ -62,8 +62,8 @@ breaks one thing at a time and checks the right rule fails.
 
 - `index.html`, `css/style.css` — page
 - `js/presets.js` — engines, platforms, asset types, suggested budgets
-- `js/fbxmeta.js` — reads raw FBX (binary/ASCII, units, original names, embedded media)
-- `js/loader.js` — loads FBX/GLB with the uploaded textures
+- `js/fbxmeta.js` — reads raw FBX (binary/ASCII, units, original names, node transforms and parents, embedded media)
+- `js/loader.js` — loads FBX/GLB with the uploaded textures; keeps a lone top-level empty (anchor) instead of letting the loader swallow it
 - `js/analyze.js` — geometry, LODs, UV rasterising, footprint, hull convexity
 - `js/textures.js` — texture names, PNG headers, pixel stats
 - `js/rules.js` — every rule with its fix text

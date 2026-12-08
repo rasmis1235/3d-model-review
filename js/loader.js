@@ -6,6 +6,24 @@ import { readFbxMeta, baseName } from './fbxmeta.js';
 
 const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
+// FBXLoader returns a lone top-level empty (e.g. an anchor / locator) AS the scene
+// root and overwrites its rotation with the Z-up fix. Put it back under a wrapper
+// so the empty is visible to the checks and keeps its own rotation.
+function keepRootNode(root) {
+  const td = root.userData.transformData;
+  if (!root.userData.originalName || !td) return root;
+  const wrapper = new THREE.Group();
+  const r = (td.rotation || [0, 0, 0]).map(THREE.MathUtils.degToRad);
+  const own = new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0], r[1], r[2], td.eulerOrder || 'ZYX'));
+  // Z-up files: the loader replaced the node's rotation with the axis fix; move the fix to the wrapper
+  if (Math.abs(root.quaternion.dot(own)) < 0.9999) wrapper.quaternion.copy(root.quaternion);
+  wrapper.userData.unitScaleFactor = root.userData.unitScaleFactor;
+  wrapper.animations = root.animations;
+  root.quaternion.copy(own);
+  wrapper.add(root);
+  return wrapper;
+}
+
 // files: File[] (model + textures). Returns { scene, format, meta, warnings, requested, missing }
 export async function loadModel(modelFile, otherFiles) {
   const byName = new Map();
@@ -44,7 +62,7 @@ export async function loadModel(modelFile, otherFiles) {
     if (ext === 'fbx') {
       format = 'fbx';
       meta = readFbxMeta(buffer);
-      scene = new FBXLoader(manager).parse(buffer, '');
+      scene = keepRootNode(new FBXLoader(manager).parse(buffer, ''));
     } else if (ext === 'glb' || ext === 'gltf') {
       format = 'glb';
       const gltf = await new GLTFLoader(manager).parseAsync(ext === 'gltf' ? new TextDecoder().decode(buffer) : buffer, '');

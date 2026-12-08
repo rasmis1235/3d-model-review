@@ -15,7 +15,7 @@ const KINDS = {
 const SUFFIX = new Map();
 for (const [k, arr] of Object.entries(KINDS)) for (const s of arr) SUFFIX.set(s.toLowerCase(), k);
 const IMG_EXT = /\.(png|jpe?g|tga|webp|bmp|tiff?|exr)$/i;
-const SHOT_HINTS = { front: /front/i, back: /back|rear/i, top: /top|plan/i, threeQuarter: /3[_\- ]?4|three[_\- ]?quarter|persp|iso/i };
+const SHOT_HINTS = { front: /front/i, back: /back|rear/i, top: /top|plan|aerial|bird/i, threeQuarter: /3[_\- ]?4|three[_\- ]?quarter|persp|iso|side/i };
 
 export function isImage(name) { return IMG_EXT.test(name); }
 
@@ -67,14 +67,19 @@ export async function analyzeTexture(file) {
     ctx.drawImage(bmp, 0, 0, w, h);
     const d = ctx.getImageData(0, 0, w, h).data;
     const n = w * h;
-    const sum = [0, 0, 0, 0], sq = [0, 0, 0, 0];
+    const sum = [0, 0, 0, 0], sq = [0, 0, 0, 0], cross = { rg: 0, rb: 0, gb: 0 };
     let alphaNot255 = 0;
     for (let i = 0; i < d.length; i += 4) {
       for (let k = 0; k < 4; k++) { const v = d[i + k] / 255; sum[k] += v; sq[k] += v * v; }
+      const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+      cross.rg += r * g; cross.rb += r * b; cross.gb += g * b;
       if (d[i + 3] !== 255) alphaNot255++;
     }
     info.mean = sum.map((s) => s / n);
     info.std = sq.map((s, k) => Math.sqrt(Math.max(0, s / n - info.mean[k] ** 2)));
+    // correlation between colour channels (1 = the same image in both)
+    const corr = (key, a, b) => { const sd = info.std[a] * info.std[b]; return sd > 1e-6 ? (cross[key] / n - info.mean[a] * info.mean[b]) / sd : (Math.abs(info.mean[a] - info.mean[b]) < 0.01 ? 1 : 0); };
+    info.corr = { rg: corr('rg', 0, 1), rb: corr('rb', 0, 2), gb: corr('gb', 1, 2) };
     info.alphaUsed = alphaNot255 > 0;
     if (ext !== 'png') info.hasAlphaChannel = info.alphaUsed;
     bmp.close?.();

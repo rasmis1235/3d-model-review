@@ -38,6 +38,20 @@ export function runRules(F, T, images, budget, req, form) {
   const lodKeys = Object.keys(lods).map(Number).sort((a, b) => a - b);
   const L0 = lods[0];
   const renderL0 = L0 ? L0.meshes : [];
+
+  // Parents (empties / groups) whose scale is not 1 scale everything under them.
+  const models = F.meta?.models || [];
+  const parentNames = new Set(models.map((x) => x.parent).filter(Boolean));
+  const scaledParents = models.filter((x) => parentNames.has(x.name) && x.s && x.s.some((v) => Math.abs(Math.abs(v) - 1) > 0.001));
+  const parentScale = scaledParents.reduce((p, x) => p * Math.abs(x.s[0]), 1);
+  const sizeVal = (() => { if (!L0) return 0; const s = L0.bbox.getSize(L0.bbox.min.clone()); return isChar ? s.y : Math.max(s.x, s.y, s.z); })();
+  const inRange = (v) => v >= C.size[0] * 0.9 && v <= C.size[1] * 1.1;
+  const sizeOk = !L0 || inRange(sizeVal);
+  // k: how much the file is shrunk / grown by a parent scale. Fixed tolerances (cm) are scaled by it,
+  // so a model exported 100x too small is not judged with full-size tolerances.
+  const k = !sizeOk && scaledParents.length && inRange(sizeVal / parentScale) ? parentScale : 1;
+  const tolM = (metres) => metres * k;
+  const len = (v) => (k !== 1 ? `${cm(v / k)} (at the intended scale)` : cm(v));
   const skinned = F.render.filter((x) => x.skinned);
   const ue = form.engine === 'unreal';
   const meshPrefix = (skinned.length || isChar) ? E.skelPrefix : E.meshPrefix;
@@ -80,8 +94,9 @@ export function runRules(F, T, images, budget, req, form) {
     const usf = F.usf;
     const unitName = usf === 100 ? 'metres' : usf === 1 ? 'centimetres' : 'custom';
     const want = E.units === 'cm' ? 1 : E.units === 'm' ? 100 : null;
-    add('file', 'F5', `Units${E.units ? ` are ${E.units === 'cm' ? 'centimetres' : 'metres'} (${E.label})` : ''}`, want == null || Math.abs(usf - want) < 1e-6 ? 'pass' : 'warn',
-      `UnitScaleFactor = ${usf} (${unitName}).`,
+    const convertsOk = E.units === 'cm' && usf === 100; // Unreal reads UnitScaleFactor and converts metres to cm
+    add('file', 'F5', `Units${E.units ? ` are ${E.units === 'cm' ? 'centimetres' : 'metres'} (${E.label})` : ''}`, want == null || Math.abs(usf - want) < 1e-6 ? 'pass' : convertsOk ? 'info' : 'warn',
+      `UnitScaleFactor = ${usf} (${unitName}).${convertsOk ? ` ${E.label} converts metres on import, so this is fine.` : ''}`,
       E.units === 'cm' ? 'Blender: Unit Scale 0.01 + Length cm, or export with "Apply Scalings: FBX Units Scale". Maya/Max: system units cm.' : 'Blender: Unit Scale 1.0, metres; export with "Apply Scalings: FBX All" so the import scale is 1.');
     if (F.meta?.parseError) add('file', 'F6', 'FBX header readable', 'warn', F.meta.parseError, 'Re-export the FBX (2018/2020 binary).');
   }
@@ -144,7 +159,7 @@ export function runRules(F, T, images, budget, req, form) {
           const o = set[i]; if (!o) continue;
           for (const ax of ['x', 'y', 'z']) {
             const a = base.size[ax], b = o.size[ax];
-            if (Math.abs(a - b) > Math.max(0.02, a * FIXED.lodOutlineTol)) { outline.push(`${o.name}: ${ax === 'y' ? 'height' : ax.toUpperCase() + ' size'} ${m(b)} vs ${m(a)}`); break; }
+            if (Math.abs(a - b) > Math.max(tolM(0.02), a * FIXED.lodOutlineTol)) { outline.push(`${o.name}: ${{ x: 'X size', y: 'height', z: 'Y size' }[ax]} ${m(b)} vs ${m(a)}`); break; }
           }
         }
       }
@@ -156,7 +171,7 @@ export function runRules(F, T, images, budget, req, form) {
     const cap = caps[i]; const L = lods[i];
     if (!cap) continue;
     const over = L.tris > cap;
-    add('budget', 'B3_' + i, `LOD${i} within ${fmt(cap)} triangles`, over ? (nanite ? 'warn' : 'fail') : 'pass', `${fmt(L.tris)} triangles.${over && nanite ? ' (Nanite: warning only.)' : ''}`,
+    add('budget', 'B3_' + i, `LOD${i} within ${fmt(cap)} triangles`, over ? (nanite ? 'warn' : 'fail') : 'pass', `${fmt(L.tris)} triangles (as triangulated on import; Blender's count can differ slightly).${over && nanite ? ' (Nanite: warning only.)' : ''}`,
       over ? `Remove ${fmt(L.tris - cap)} triangles: delete hidden faces, bake small detail into the normal map, simplify flat areas.` : '', L.meshes.map((x) => x.name));
   }
 
@@ -166,68 +181,84 @@ export function runRules(F, T, images, budget, req, form) {
     const size = bb.getSize(bb.min.clone());
     const largest = Math.max(size.x, size.y, size.z);
     add('scale', 'S0', 'Measured size', 'info', `${cm(size.x)} wide (X) × ${cm(size.z)} deep (Y) × ${cm(size.y)} tall (Z).`);
-    const val = isChar ? size.y : largest;
-    const ok = val >= C.size[0] * 0.9 && val <= C.size[1] * 1.1;
-    add('scale', 'S1', 'Real-world size', ok ? 'pass' : 'fail', ok ? '' : `${isChar ? 'Height' : 'Largest side'} ${m(val)} is outside ${m(C.size[0])}–${m(C.size[1])} for "${C.label}" — wrong units (×100 / ×0.01) or wrong category?`, 'Model at real-world size and apply scale before export.');
+    const val = sizeVal;
+    const ok = sizeOk;
+    const sp = scaledParents.map((x) => `"${x.name}" (scale ${+x.s[0].toFixed(4)})`).join(', ');
+    const cause = k !== 1
+      ? ` Cause: ${sp} scales everything parented to it; at scale 1 the model would be ${m(val / k)}.`
+      : scaledParents.length ? ` Parent with scale ≠ 1: ${sp}.` : ' Wrong export units / scale, or wrong asset type?';
+    add('scale', 'S1', 'Real-world size', ok ? 'pass' : 'fail', ok ? '' : `${isChar ? 'Height' : 'Largest side'} ${m(val)} is outside ${m(C.size[0])}–${m(C.size[1])} for "${C.label}".${cause}`,
+      k !== 1 ? `Set the scale of ${scaledParents.map((x) => x.name).join(', ')} to 1 and keep the meshes at real size (Blender: clear the empty's scale, then Apply › All Transforms on the meshes), then re-export.` : 'Model at real-world size and apply scale before export.');
 
     const b = form.brief || {};
     if (b.length || b.width || b.height) {
       const horiz = [size.x, size.z].sort((a, c) => c - a);
       const want = [b.length || 0, b.width || 0].sort((a, c) => c - a);
       const issues = [];
-      const cmp = (label, got, w) => { if (w > 0 && Math.abs(got - w) / w > FIXED.briefTol) issues.push(`${label} ${m(got)} vs ${m(w)} (${pct((got - w) / w)})`); };
+      const tol = b.tol > 0 ? b.tol / 100 : FIXED.briefTol;
+      const tolTxt = `${+(tol * 100).toFixed(1)}%`;
+      const cmp = (label, got, w) => { if (w > 0 && Math.abs(got - w) / w > tol) issues.push(`${label} ${m(got)} vs ${m(w)} (${pct((got - w) / w)})`); };
       cmp('Length', horiz[0], want[0]); cmp('Width', horiz[1], want[1]); cmp('Height', size.y, b.height || 0);
-      add('scale', 'S2', 'Size matches the reference (±10%)', issues.length ? 'fail' : 'pass', issues.join('; ') || 'Within 10%.', 'Check the model against the reference size / drawings.');
+      add('scale', 'S2', `Size matches the reference (±${tolTxt})`, issues.length ? 'fail' : 'pass', issues.join('; ') || `Within ${tolTxt}: ${m(horiz[0])} × ${m(horiz[1])} × ${m(size.y)}.`, 'Check the model against the reference size / drawings.');
+    }
+    if (b.longAxis) {
+      const along = size.x >= size.z ? 'X' : 'Y';
+      add('scale', 'S10', `Long side runs along ${b.longAxis}`, along === b.longAxis ? 'pass' : 'fail',
+        `Long side ${m(Math.max(size.x, size.z))} runs along ${along}; X = ${m(size.x)}, Y = ${m(size.z)}. The facing direction of the front cannot be checked automatically: compare with the front render.`,
+        `Rotate the model 90° about Z (and the pivot empty with it), apply rotation and re-export. In Blender, judge by the bounding box in world space, not the N-panel Dimensions (those are in the object's own axes).`);
     }
 
     const piv = req.pivot;
     if (piv === 'bottomCentre') {
       const cx = (bb.min.x + bb.max.x) / 2, cz = (bb.min.z + bb.max.z) / 2;
       const off = [];
-      if (Math.abs(cx) > 0.05 * size.x + 0.02) off.push(`X off by ${cm(cx)}`);
-      if (Math.abs(cz) > 0.05 * size.z + 0.02) off.push(`Y off by ${cm(-cz)}`);
-      if (Math.abs(bb.min.y) > FIXED.groundTolCm / 100) off.push(`bottom at Z ${cm(bb.min.y)}`);
+      if (Math.abs(cx) > 0.05 * size.x + tolM(0.02)) off.push(`X off by ${cm(cx)}`);
+      if (Math.abs(cz) > 0.05 * size.z + tolM(0.02)) off.push(`Y off by ${cm(-cz + 0)}`);
+      if (Math.abs(bb.min.y) > tolM(FIXED.groundTolCm / 100)) off.push(`bottom at Z ${len(bb.min.y)}`);
       add('scale', 'S3', 'Pivot at bottom centre', off.length ? 'fail' : 'pass', off.join('; '), 'Move the model so its base centre is at 0,0,0 (the origin is the pivot in the engine).');
     } else if (piv === 'corner') {
       const corners = [[bb.min.x, bb.min.z], [bb.min.x, bb.max.z], [bb.max.x, bb.min.z], [bb.max.x, bb.max.z]];
-      const at = corners.some(([x, z]) => Math.hypot(x, z) <= 0.02) && Math.abs(bb.min.y) <= 0.02;
+      const at = corners.some(([x, z]) => Math.hypot(x, z) <= tolM(0.02)) && Math.abs(bb.min.y) <= tolM(0.02);
       add('scale', 'S3', 'Pivot at a bottom corner', at ? 'pass' : 'fail', at ? '' : 'Origin is not on a bottom corner.', 'Modular pieces: put the origin on a bottom corner so they snap on the grid.');
       const g = FIXED.gridCm / 100;
       const offGrid = [['width', size.x], ['depth', size.z]].filter(([, v]) => v > 0.3 && Math.abs(v / g - Math.round(v / g)) * g > 0.01).map(([k, v]) => `${k} ${cm(v)}`);
       add('scale', 'S4', 'Piece size fits a 50 cm grid', offGrid.length ? 'warn' : 'pass', offGrid.join('; '), 'Make lengths multiples of 50 cm so pieces line up without gaps.');
     } else if (piv === 'frontEdge' || piv === 'empty') {
-      const tol = Math.max(0.05, 0.02 * Math.max(size.x, size.z));
+      const tol = Math.max(tolM(0.05), 0.02 * Math.max(size.x, size.z));
       const want = (req.pivotEmpty || '').toLowerCase();
       const emp = want ? F.empties.find((e) => e.name.toLowerCase() === want) : null;
       const edges = [[(bb.min.x + bb.max.x) / 2, bb.min.z], [(bb.min.x + bb.max.x) / 2, bb.max.z], [bb.min.x, (bb.min.z + bb.max.z) / 2], [bb.max.x, (bb.min.z + bb.max.z) / 2]];
       const onEdge = (x, z) => edges.some(([ex, ez]) => Math.hypot(x - ex, z - ez) <= tol);
-      const grounded = (y) => Math.abs(y - bb.min.y) <= FIXED.groundTolCm / 100 + 0.01;
+      const grounded = (y) => Math.abs(y - bb.min.y) <= tolM(FIXED.groundTolCm / 100 + 0.01);
       if (piv === 'empty') {
         if (!want) add('scale', 'S3', 'Pivot empty / locator', 'fail', 'No empty name given in the form.', 'Type the name of the empty that marks the pivot.');
         else if (!emp) add('scale', 'S3', `Pivot empty "${req.pivotEmpty}" present`, 'fail', `Not found. Empties in the file: ${list(F.empties.map((e) => e.name), 10) || 'none'}.`, `Add an empty / locator named ${req.pivotEmpty} at the pivot point and export it with the mesh.`);
         else {
           const p = emp.position;
-          add('scale', 'S3', `Pivot empty "${emp.name}" at ground level`, grounded(p.y) ? 'pass' : 'fail', `At X ${cm(p.x)}, Y ${cm(-p.z)}, Z ${cm(p.y)}.`, 'Move the empty down to the base of the model (Z = 0).');
+          const base = bb.min.y;
+          add('scale', 'S3', `Pivot empty "${emp.name}" at ground level`, grounded(p.y) ? 'pass' : 'fail',
+            `Found at X ${cm(p.x)}, Y ${cm(-p.z + 0)}, Z ${cm(p.y)}${emp.scale && Math.abs(emp.scale - 1) > 0.001 ? `, scale ${+emp.scale.toFixed(4)}` : ''}. Model base is at Z ${len(base)}.`,
+            'Put the empty and the bottom of the model both at Z = 0.');
         }
       } else {
-        const originOk = onEdge(0, 0) && Math.abs(bb.min.y) <= FIXED.groundTolCm / 100;
+        const originOk = onEdge(0, 0) && Math.abs(bb.min.y) <= tolM(FIXED.groundTolCm / 100);
         const empOk = emp && onEdge(emp.position.x, emp.position.z) && grounded(emp.position.y);
         add('scale', 'S3', 'Pivot at front edge centre (bottom)', originOk || empOk ? 'pass' : 'fail',
           originOk ? 'Origin is at the middle of a bottom edge.' : empOk ? `Empty "${emp.name}" marks the front edge centre.` : `Origin is not at the middle of a bottom edge${want ? (emp ? ` and empty "${emp.name}" is not there either` : ` and empty "${req.pivotEmpty}" was not found`) : ''}.`,
           'Put the origin (or the named empty) at Z = 0 in the middle of the front / entrance edge.');
       }
     } else if (piv === 'inside') {
-      const inside = bb.clone().expandByScalar(0.01).containsPoint({ x: 0, y: 0, z: 0 });
+      const inside = bb.clone().expandByScalar(tolM(0.01)).containsPoint({ x: 0, y: 0, z: 0 });
       add('scale', 'S3', 'Pivot inside the model', inside ? 'pass' : 'fail', inside ? 'Check it sits where the item is held / hinged.' : 'Origin is outside the model bounds.', 'Put the origin on the grip / hinge / natural rotation point.');
     }
     if (kind !== 'character' && kind !== 'weapon' && piv !== 'none') {
       const below = F.render.filter((x) => x.geo.belowGroundVerts > 0);
-      if (bb.min.y > 0.05) add('scale', 'S5', 'Model sits on the ground (Z = 0)', 'fail', `Lowest point is ${m(bb.min.y)} above Z = 0 (floating).`, 'Move it down so the base is at Z = 0.');
+      if (bb.min.y > tolM(0.05)) add('scale', 'S5', 'Model sits on the ground (Z = 0)', 'fail', `Lowest point is ${len(bb.min.y)} above Z = 0 (floating).`, 'Move it down so the base is at Z = 0.');
       else if (below.length && piv === 'bottomCentre') add('scale', 'S5', 'Nothing below the ground', 'warn', below.map((x) => `${x.name}: ${fmt(x.geo.belowGroundVerts)} verts`).join('; '), 'Remove hidden geometry below Z = 0.', below.map((x) => x.name));
     }
     if (req.maxPartM) {
-      const tooLong = renderL0.filter((x) => Math.max(x.size.x, x.size.y, x.size.z) > req.maxPartM + 0.01);
-      add('scale', 'S6', `No mesh part longer than ${req.maxPartM} m`, tooLong.length ? 'fail' : 'pass', tooLong.map((x) => `${x.name}: ${m(Math.max(x.size.x, x.size.y, x.size.z))}`).join('; '), `Split big meshes into parts ≤ ${req.maxPartM} m (better culling, streaming and lightmap resolution).`, tooLong.map((x) => x.name));
+      const tooLong = renderL0.filter((x) => Math.max(x.size.x, x.size.y, x.size.z) / k > req.maxPartM + 0.01);
+      add('scale', 'S6', `No mesh part longer than ${req.maxPartM} m`, tooLong.length ? 'fail' : 'pass', tooLong.map((x) => `${x.name}: ${m(Math.max(x.size.x, x.size.y, x.size.z) / k)}`).join('; '), `Split big meshes into parts ≤ ${req.maxPartM} m (better culling, streaming and lightmap resolution).`, tooLong.map((x) => x.name));
     }
     if (kind === 'weapon') {
       const okX = size.x >= size.y && size.x >= size.z;
@@ -239,8 +270,15 @@ export function runRules(F, T, images, budget, req, form) {
   add('scale', 'S8', 'Transforms applied (scale 1, no negative scale)', mirrored.length ? 'fail' : scaled.length ? 'warn' : 'pass',
     [mirrored.length ? 'Negative scale: ' + list(mirrored) : '', scaled.length ? 'Scale not 1: ' + list(scaled, 4) : ''].filter(Boolean).join('. '),
     scaled.length && F.render.some((x) => ['x', 'y', 'z'].every((k) => Math.abs(Math.abs(x.scale[k]) - 100) < 0.5 || Math.abs(Math.abs(x.scale[k]) - 0.01) < 1e-4))
-      ? 'Scale 100 (or 0.01) is the usual Blender FBX export with "Apply Unit" off and centimetre units. The engine compensates, so it is only a warning. To clean it: export with Apply Unit on / "Apply Scalings: FBX Units Scale", or apply the scale before export.'
+      ? (sizeOk
+        ? 'Scale 100 (or 0.01) is the usual Blender FBX export with "Apply Unit" off. The world size is right, so it is only a warning. To clean it: export with Apply Unit on / "Apply Scalings: FBX Units Scale", or apply the scale before export.'
+        : 'Here the scale makes the model the WRONG size (see "Real-world size"): remove it before export.')
       : 'Blender: Ctrl+A › All Transforms before export; recalculate normals after applying a negative scale.', mirrored);
+  if (scaledParents.length) {
+    add('scale', 'S9', 'Parents / empties have scale 1', sizeOk ? 'warn' : 'fail',
+      scaledParents.map((x) => `"${x.name}" (${x.type}) scale ${x.s.map((v) => +v.toFixed(4)).join(', ')} with ${models.filter((c) => c.parent === x.name).length} child object(s)`).join('; ') + (sizeOk ? '. World size is still right.' : '. This changes the size of everything under it.'),
+      'Give anchors / empties scale 1 and keep the meshes at real size. Blender: select the empty, Alt+S (clear scale), then fix the meshes with Apply › All Transforms.');
+  }
 
   // ---------------- GEOMETRY ----------------
   const geoRule = (id, title, key, status, fix, unit = '') => {
@@ -248,7 +286,12 @@ export function runRules(F, T, images, budget, req, form) {
     add('geometry', id, title, bad.length ? status : 'pass',
       bad.length ? bad.map((x) => `${x.name}: ${fmt(x.geo[key])}${unit}`).slice(0, 8).join('; ') + (bad.length > 8 ? ` … (+${bad.length - 8})` : '') : '', fix, bad.map((x) => x.name));
   };
-  geoRule('G1', 'No non-manifold edges', 'nonManifold', 'fail', 'Blender: Select › All by Trait › Non Manifold (untick Boundaries). Fix edges shared by 3+ faces.', ' edges');
+  {
+    const bad = F.render.filter((x) => x.geo.nonManifold > 0);
+    add('geometry', 'G1', 'No non-manifold edges (edges shared by 3+ faces)', bad.length ? 'fail' : 'pass',
+      bad.length ? bad.map((x) => `${x.name}: ${fmt(x.geo.nonManifold)} (Blender's Select Non-Manifold shows ${fmt(x.geo.nonManifold + x.geo.boundary)}: it also counts the ${fmt(x.geo.boundary)} open edges)`).slice(0, 8).join('; ') + (bad.length > 8 ? ` … (+${bad.length - 8})` : '') : '',
+      'Blender: Select › All by Trait › Non Manifold, untick "Boundaries" to see only these. Fix edges shared by 3+ faces.', bad.map((x) => x.name));
+  }
   geoRule('G2', 'No zero-area faces', 'zeroArea', 'fail', 'Blender: Mesh › Clean Up › Degenerate Dissolve, then Merge by Distance.');
   geoRule('G3', 'No duplicate / doubled faces', 'duplicate', 'fail', 'Blender: Mesh › Clean Up › Merge by Distance; delete doubled faces.');
   geoRule('G4', 'Consistent face winding', 'inconsistent', 'fail', 'Select all › Mesh › Normals › Recalculate Outside (Shift+N).', ' edges');
@@ -343,8 +386,8 @@ export function runRules(F, T, images, budget, req, form) {
     add('textures', 'T5', 'Power-of-two sizes', notPow2.length ? 'fail' : 'pass', list(notPow2), 'Resize to 256 / 512 / 1024 / 2048 / 4096.');
     const tooBig = T.filter((t) => Math.max(t.width || 0, t.height || 0) > budget.texMax).map((t) => `${t.name} (${t.width}px)`);
     add('textures', 'T6', `Texture size ≤ ${budget.texMax}px`, tooBig.length ? 'fail' : 'pass', list(tooBig), `Resize to ${budget.texMax}px or less.`);
-    const rgba = T.filter((t) => t.kind === 'BC' && t.hasAlphaChannel && !(kind === 'foliage' && t.alphaUsed));
-    add('textures', 'T7', 'Base colour has no unneeded alpha', rgba.length ? (rgba.some((t) => !t.alphaUsed) ? 'warn' : 'warn') : 'pass', rgba.map((t) => `${t.name} ${t.alphaUsed ? '(alpha used)' : '(alpha unused)'}`).join('; '), 'Save base colour as RGB unless the alpha is a deliberate cut-out.');
+    const rgba = T.filter((t) => t.hasAlphaChannel && (!t.alphaUsed || (t.kind === 'BC' && kind !== 'foliage')));
+    add('textures', 'T7', 'No unneeded alpha channels', rgba.length ? 'warn' : 'pass', rgba.map((t) => `${t.name} ${t.alphaUsed ? '(alpha used)' : '(RGBA, alpha unused)'}`).join('; '), 'Save maps as RGB (24-bit) unless the alpha is a deliberate cut-out; an unused alpha doubles memory on some platforms.');
     const flat = [];
     for (const t of T) {
       if (!t.std) continue;
@@ -355,12 +398,22 @@ export function runRules(F, T, images, budget, req, form) {
       } else if ((t.kind === 'AO' || t.kind === 'R') && Math.max(s[0], s[1], s[2]) < 0.01) flat.push({ sev: 'fail', msg: `${t.name}: one flat value` });
       else if (/glass|window/i.test(t.name) && (t.kind === 'BC' || t.kind === 'N')) continue; // constant glass maps are normal
       else if (t.kind === 'BC' && Math.max(s[0], s[1], s[2]) < 0.01) flat.push({ sev: 'warn', msg: `${t.name}: one flat colour` });
-      else if (t.kind === 'N' && Math.max(s[0], s[1]) < 0.004) flat.push({ sev: 'warn', msg: `${t.name}: normal map has no detail` });
+      else if (t.kind === 'N' && Math.max(s[0], s[1]) < 0.004) flat.push({ sev: 'fail', msg: `${t.name}: normal map is empty (one flat colour ${t.mean.slice(0, 3).map((v) => Math.round(v * 255)).join(',')}): it adds nothing` });
     }
-    add('textures', 'T8', 'No flat / empty maps', flat.some((f) => f.sev === 'fail') ? 'fail' : flat.length ? 'warn' : 'pass', flat.map((f) => f.msg).join('; '), 'Bake real AO and paint roughness variation; if a map is truly constant, drop it and use a value in the material.');
+    add('textures', 'T8', 'No flat / empty maps', flat.some((f) => f.sev === 'fail') ? 'fail' : flat.length ? 'warn' : 'pass', flat.map((f) => f.msg).join('; '), 'Bake real AO / normal detail and paint roughness variation; if a map is truly constant, drop it and use a value in the material.');
+    const orm = T.filter((t) => t.kind === 'ORM' && t.corr && t.mean);
+    const packIssues = [];
+    const CH = ['R (AO)', 'G (roughness)', 'B (metallic)'];
+    for (const t of orm) {
+      const same = [[0, 1, 'rg'], [0, 2, 'rb'], [1, 2, 'gb']].filter(([a, b, key]) => t.corr[key] > 0.98 && Math.abs(t.mean[a] - t.mean[b]) < 0.03 && Math.abs(t.std[a] - t.std[b]) < 0.03 && t.std[a] > 0.01);
+      if (same.length === 3) packIssues.push(`${t.name}: R, G and B are the same grey image (mean ${t.mean[0].toFixed(2)}), so AO, roughness and metallic were not packed${t.mean[2] > 0.2 ? `; metallic ≈ ${t.mean[2].toFixed(2)} makes the whole surface look metal` : ''}`);
+      else if (same.length) packIssues.push(`${t.name}: ${same.map(([a, b]) => `${CH[a]} = ${CH[b]}`).join(', ')} (same image copied)`);
+    }
+    if (orm.length) add('textures', 'T15', 'ORM is packed: R = AO, G = roughness, B = metallic', packIssues.length ? 'fail' : 'pass', packIssues.join('; '),
+      'Pack three different maps: R = ambient occlusion, G = roughness, B = metallic (usually black for non-metal buildings). Do not save a greyscale image as ORM.');
     const whiteGlass = T.filter((t) => t.kind === 'BC' && /glass|window/i.test(t.name) && t.mean && Math.min(t.mean[0], t.mean[1], t.mean[2]) > 0.95).map((t) => t.name);
     if (whiteGlass.length) add('textures', 'T14', 'Glass base colour is not pure white', 'warn', list(whiteGlass), 'Tint glass slightly (grey / blue-green); pure white glass looks like plastic.');
-    const normals = T.filter((t) => t.kind === 'N' && t.mean);
+    const normals = T.filter((t) => t.kind === 'N' && t.mean && Math.max(t.std[0], t.std[1]) >= 0.004);
     const badN = normals.filter((t) => t.mean[2] < 0.6 || Math.abs(t.mean[0] - 0.5) > 0.12 || Math.abs(t.mean[1] - 0.5) > 0.12).map((t) => t.name);
     if (normals.length) add('textures', 'T9', 'Normal maps are tangent-space', badN.length ? 'fail' : 'pass', badN.length ? `Not bluish/neutral: ${list(badN)}` : '', 'Bake a tangent-space normal map (not object-space, not a height map).');
     const want = req.normal, stated = form.normalConvention;
@@ -372,9 +425,15 @@ export function runRules(F, T, images, budget, req, form) {
       const sets = {};
       for (const t of T) if (t.kind) (sets[(t.slotName || '').toLowerCase()] ??= new Set()).add(t.kind);
       const need = req.texSet === 'orm' ? ['BC', 'N', 'ORM'] : ['BC', 'N', 'R', 'M'];
-      const missing = [];
-      for (const [slot, kinds] of Object.entries(sets)) for (const k of need) if (!kinds.has(k) && !(k === 'R' && kinds.has('ORM')) && !(k === 'M' && kinds.has('ORM'))) missing.push(`${slot || '?'} ${k}`);
-      add('textures', 'T11', `Each texture set has ${need.join(' + ')}`, missing.length ? 'warn' : 'pass', missing.length ? 'Missing: ' + list(missing) : `${Object.keys(sets).length} set(s).`, req.texSet === 'orm' ? 'Pack AO, roughness and metallic into one ORM map (R=AO, G=Rough, B=Metal).' : 'Deliver base colour, normal, roughness and metallic maps.');
+      const missingIn = (S) => { const out = []; for (const [slot, kinds] of Object.entries(S)) for (const k2 of need) if (!kinds.has(k2) && !(k2 === 'R' && kinds.has('ORM')) && !(k2 === 'M' && kinds.has('ORM'))) out.push(`${slot || '?'} ${k2}`); return out; };
+      let missing = missingIn(sets), note = '';
+      if (missing.length) {
+        // maps numbered _1/_2/_3 (one per file) are one set, not three
+        const merged = {};
+        for (const [slot, kinds] of Object.entries(sets)) { const b2 = slot.replace(/[_\-]?\d+$/, ''); merged[b2] ??= new Set(); kinds.forEach((x) => merged[b2].add(x)); }
+        if (Object.keys(merged).length < Object.keys(sets).length && !missingIn(merged).length) { missing = []; note = ` Numbered maps (${Object.keys(sets).join(', ')}) counted as ${Object.keys(merged).length} set(s); clearer names are T_${asset || 'Asset'}_<Slot>_BC / _N / _ORM.`; }
+      }
+      add('textures', 'T11', `Each texture set has ${need.join(' + ')}`, missing.length ? 'warn' : 'pass', missing.length ? 'Missing: ' + list(missing) : `${note ? '' : Object.keys(sets).length + ' set(s).'}${note}`.trim(), req.texSet === 'orm' ? 'Pack AO, roughness and metallic into one ORM map (R=AO, G=Rough, B=Metal).' : 'Deliver base colour, normal, roughness and metallic maps.');
       const extra = T.filter((t) => t.kind === 'H').map((t) => t.name);
       if (extra.length) add('textures', 'T3', 'No height / displacement maps', 'warn', list(extra), 'Real-time engines rarely use height maps; bake the detail into the normal map.');
     }
@@ -392,7 +451,8 @@ export function runRules(F, T, images, budget, req, form) {
       add('collision', 'C1', 'Collision meshes present', 'pass', `${Cl.length} hull(s).`);
       const nonConvex = [], outside = [], heavy = [], noMesh = [], bigHull = [];
       const modelSize = L0 ? L0.bbox.getSize(L0.bbox.min.clone()) : null;
-      const hullTol = Math.max(0.1, modelSize ? 0.01 * Math.max(modelSize.x, modelSize.y, modelSize.z) : 0);
+      const hullTol = Math.max(tolM(0.1), modelSize ? 0.01 * Math.max(modelSize.x, modelSize.y, modelSize.z) : 0);
+      const openHull = [];
       const renderByName = new Map(F.render.map((x) => [x.name.toLowerCase(), x]));
       for (const h of Cl) {
         let mesh = null;
@@ -406,15 +466,17 @@ export function runRules(F, T, images, budget, req, form) {
         const ref = mesh ? mesh.bbox : (L0 ? L0.bbox : null);
         if (ref) {
           const d = Math.max(ref.min.x - h.bbox.min.x, h.bbox.max.x - ref.max.x, ref.min.y - h.bbox.min.y, h.bbox.max.y - ref.max.y, ref.min.z - h.bbox.min.z, h.bbox.max.z - ref.max.z);
-          if (d > hullTol) outside.push(`${h.name} (${cm(d)} out)`);
+          if (d > hullTol) outside.push(`${h.name} (${cm(d / k)} out)`);
         }
         if (h.tris > 64) heavy.push(`${h.name} (${h.tris} tris)`);
+        if (h.geo.boundary > 0 || h.geo.nonManifold > 0) openHull.push(`${h.name} (${h.tris} tris: ${h.geo.boundary} open edge(s)${h.geo.nonManifold ? `, ${h.geo.nonManifold} shared by 3+ faces` : ''})`);
         const hl = Math.max(h.size.x, h.size.y, h.size.z);
-        if (req.maxPartM && hl > req.maxPartM + 0.01) bigHull.push(`${h.name} (${m(hl)})`);
+        if (req.maxPartM && hl / k > req.maxPartM + 0.01) bigHull.push(`${h.name} (${m(hl / k)})`);
       }
       if (ue) add('collision', 'C2', 'UCX_<MeshName>_NN names match a mesh', noMesh.length ? 'fail' : 'pass', list(noMesh), 'Name each hull after its render mesh: UCX_SM_Name_01 for SM_Name.', noMesh);
+      add('collision', 'C8', 'Hulls are closed (no open edges)', openHull.length ? 'fail' : 'pass', list(openHull), 'Every hull must be a closed box / convex shape: fill the holes (Blender: select the hull, F to fill, or rebuild it with Convex Hull).', openHull.map((x) => x.replace(/ \(.*$/, '')));
       add('collision', 'C3', 'Hulls are convex', nonConvex.length ? 'fail' : 'pass', list(nonConvex), 'Use boxes or Convex Hull; split L-shapes into several boxes.');
-      add('collision', 'C5', `Hulls sit inside the model (±${cm(hullTol)})`, outside.length ? 'fail' : 'pass', list(outside), 'Snap hulls to the visible surfaces.', outside.map((x) => x.replace(/ \(.*$/, '')));
+      add('collision', 'C5', `Hulls sit inside the model (±${cm(hullTol / k)})`, outside.length ? 'fail' : 'pass', list(outside), 'Snap hulls to the visible surfaces.', outside.map((x) => x.replace(/ \(.*$/, '')));
       add('collision', 'C6', 'Hulls are simple (≤ 64 tris)', heavy.length ? 'warn' : 'pass', list(heavy), 'Use plain boxes where possible.');
       if (req.maxPartM) add('collision', 'C7', `No hull longer than ${req.maxPartM} m`, bigHull.length ? 'fail' : 'pass', list(bigHull), `Split big hulls into pieces ≤ ${req.maxPartM} m, matching the mesh parts.`);
     }
