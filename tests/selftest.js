@@ -44,8 +44,8 @@ function scene(o) {
   }
   if (o.openHull) { const h = s.children.find((c) => /^(UCX|COL)_/.test(c.name)); const g = h.geometry; g.setIndex([...g.index.array].slice(0, g.index.count - 6)); }
   if (o.anchor) {
-    // everything parented to an empty, like an ANCHOR_FRONT locator
-    const a = new THREE.Group(); a.name = 'ANCHOR_FRONT';
+    // everything parented to an empty, like a pivot locator
+    const a = new THREE.Group(); a.name = 'PIVOT_Front';
     a.scale.setScalar(o.anchorScale || 1);
     [...s.children].forEach((c) => a.add(c));
     s.add(a);
@@ -119,8 +119,8 @@ async function review(setupKey, change = {}) {
   const models = [];
   if (change.anchor) {
     const sc = change.anchorScale || 1;
-    models.push({ name: 'ANCHOR_FRONT', type: 'Null', parent: null, s: [sc, sc, sc] });
-    s.children[0].children.forEach((c) => models.push({ name: c.name, type: 'Mesh', parent: 'ANCHOR_FRONT', s: [1, 1, 1] }));
+    models.push({ name: 'PIVOT_Front', type: 'Null', parent: null, s: [sc, sc, sc] });
+    s.children[0].children.forEach((c) => models.push({ name: c.name, type: 'Mesh', parent: 'PIVOT_Front', s: [1, 1, 1] }));
   }
   const loaded = { scene: s, format: 'fbx', warnings: [], requested: [], missing: [], meta: { binary: true, version: 7400, unitScaleFactor: usf, upAxis: 1, models, materials: [], textures: [], embeddedMedia: 0, embeddedNames: [], parseError: null } };
   const fileName = change.fileName || su.file;
@@ -161,9 +161,9 @@ export async function run() {
     ['unreal', 'Lumen/Nanite on mobile → B0 warn', { req: { lighting: 'lumen' } }, 'B0', 'warn'],
     ['unreal', 'exterior only + interior part → G10 warn', { rename0: 'SM_Test_Interior_LOD0' }, 'G10', 'warn'],
     ['unreal', 'pivot empty missing → S3', { req: { pivot: 'empty', pivotEmpty: 'PIVOT_Front' } }, 'S3'],
-    ['unreal', 'anchor empty found → S3 pass', { anchor: true, req: { pivot: 'empty', pivotEmpty: 'ANCHOR_FRONT' } }, 'S3', 'pass'],
+    ['unreal', 'anchor empty found → S3 pass', { anchor: true, req: { pivot: 'empty', pivotEmpty: 'PIVOT_Front' } }, 'S3', 'pass'],
     ['unreal', 'anchor scale 0.01 → S9 fail', { anchor: true, anchorScale: 0.01 }, 'S9'],
-    ['unreal', 'anchor scale 0.01 → S1 names the anchor', { anchor: true, anchorScale: 0.01 }, 'S1', 'fail', /ANCHOR_FRONT/],
+    ['unreal', 'anchor scale 0.01 → S1 names the anchor', { anchor: true, anchorScale: 0.01 }, 'S1', 'fail', /PIVOT_Front/],
     ['unreal', 'ORM with R = G = B → T15', { ormGrey: true }, 'T15'],
     ['unreal', 'flat normal map → T8 fail', { flatN: true }, 'T8'],
     ['unreal', 'open collision hull → C8', { openHull: true }, 'C8'],
